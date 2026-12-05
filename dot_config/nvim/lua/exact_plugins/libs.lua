@@ -6,13 +6,17 @@ vim.pack.add({
   "https://github.com/nvim-treesitter/nvim-treesitter",
 })
 
--- Our .actions grammar builds from the platform checkout; its queries come from the
--- runtimepath entry in init.lua, so edits to them apply without reinstalling.
+-- Our .actions grammar, registered before install() below asks for it. Parser and queries
+-- install together from a release tag: bump `revision` and run :TSUpdate to upgrade.
 vim.api.nvim_create_autocmd("User", {
   pattern = "TSUpdate",
   callback = function()
     require("nvim-treesitter.parsers").actions = {
-      install_info = { path = vim.fn.expand("~/Products/platform/tree-sitter-actions") },
+      install_info = {
+        url = "https://github.com/ClearHeadToDo-Devs/tree-sitter-actions",
+        revision = "v0.14.0",
+        queries = "queries/actions",
+      },
     }
   end,
 })
