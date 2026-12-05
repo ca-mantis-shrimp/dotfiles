@@ -1,5 +1,5 @@
 {
-  "$schema": "https://clearhead.dev/schemas/v0.8.0/charter_metadata.schema.json",
+  "$schema": "https://clearhead.dev/schemas/v0.10.0/charter_metadata.schema.json",
   "charter": {
     "id": "01a0d1c7-a598-7046-8306-caf5345b3914"
   },
@@ -36,6 +36,11 @@
         "at": "2026-12-05T08:04:44Z",
         "by": "agent:claude",
         "text": "2026-12-05: also run rex skill setup on the desktop; its Claude Code hook is already in chezmoi (claude-settings.json), the skill stub is per machine. Codex's hook needs approving with /hooks in Codex."
+      },
+      {
+        "at": "2026-12-05T21:07:59Z",
+        "by": "agent:claude",
+        "text": "Done 2026-12-05: the binary is a chezmoi external (65a9a59, rex 1.0.1 checksum from the release list; devbox now managed too, identical file). On the desktop: chezmoi apply, rex server install (rex.socket enabled and listening, linger on), rex skill setup (Claude Code skill and hook current; OpenCode and Pi skill current; Codex not installed there)."
       }
     ]
   }
