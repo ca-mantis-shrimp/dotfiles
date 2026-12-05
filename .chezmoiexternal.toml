@@ -48,6 +48,17 @@
     executable = true
     checksum.sha256 = "59ac00af3ca11a02f76232642d6d534c5c0e9e433889b86006f5046d33baf657"
 
+# Rex: the terminal session server on every desktop-class machine (meta-analysis DECISIONS.md,
+# 'A Rex server on every desktop'). Closed binary; checksum from the release list at
+# https://blob.superlogical.com/api/releases/rex/stable. After installing, once per machine:
+# rex server install (user units) and rex skill setup.
+[".local/bin/rex"]
+    type = "archive-file"
+    url = "https://blob.superlogical.com/download/rex/stable/fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0/rex-linux-amd64.zip"
+    path = "rex"
+    executable = true
+    checksum.sha256 = "d48add0e8ee71bf0cf144e6945f2ccb536087cea34a62a9152fbe63ed63531e4"
+
 # Copilot's LSP: inline completion and sidekick's next edit suggestions in nvim.
 # Upstream publishes no checksums; this one is from the first download.
 [".local/bin/copilot-language-server"]

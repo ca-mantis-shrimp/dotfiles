@@ -139,6 +139,7 @@ dot_local/
 !.local/bin/agent-sessions
 !.local/bin/okf
 !.local/bin/op
+!.local/bin/rex
 !.local/bin/stripe
 !.local/bin/topiary
 !.local/bin/tree-sitter
