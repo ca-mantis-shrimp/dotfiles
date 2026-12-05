@@ -30,6 +30,13 @@
         "by": "agent-facilitator",
         "text": "Answered 2026-11-25: install once where missing, then each harness updates itself. chezmoi 4e2ab56; meta-analysis DECISIONS.md revised in b144398."
       }
+    ],
+    "01a24531-c6b8-7362-aa8e-c7b935697f6d": [
+      {
+        "at": "2026-12-05T08:04:44Z",
+        "by": "agent:claude",
+        "text": "2026-12-05: also run rex skill setup on the desktop; its Claude Code hook is already in chezmoi (claude-settings.json), the skill stub is per machine. Codex's hook needs approving with /hooks in Codex."
+      }
     ]
   }
 }
