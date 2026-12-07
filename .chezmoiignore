@@ -149,6 +149,13 @@ dot_local/
 !.local/lib/jdk
 {{ end }}
 
+# Written by `rex server install` on each machine (meta-analysis DECISIONS.md, 'A Rex server on every
+# desktop'), not by chezmoi; ignored so exact_user leaves them (2026-12-07: chezmoi status on the Quieter
+# would have deleted them).
+.config/systemd/user/rex.service
+.config/systemd/user/rex.socket
+.config/systemd/user/sockets.target.wants
+
 archive/
 wiki/
 intentions/*
