@@ -113,4 +113,12 @@
     path = "topiary-cli-x86_64-unknown-linux-gnu/topiary"
     executable = true
     checksum.sha256 = "480ec4cf8540787c9cddb804a50d34345b033cd30baf00068b4f36f8e9d1ff26"
+
+# Carries the ClearHead workspace through the tiny-server git hub (personal-os =desktop-git-sync).
+# Pinned to a personal-os commit; bump the URL's commit and the checksum together.
+[".local/bin/personal-os-workspace-sync"]
+    type = "file"
+    url = "https://raw.githubusercontent.com/ca-mantis-shrimp/personal-os/d606b82aaaa00a6de2b1b174465b080b6a51aecd/mkosi.extra/usr/libexec/personal-os-workspace-sync"
+    executable = true
+    checksum.sha256 = "a478137ec5dd87ca4f1787d9f3fad528591695e84128bd17e37323b2f90bea57"
 {{ end -}}

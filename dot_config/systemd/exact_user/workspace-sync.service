@@ -1,0 +1,10 @@
+# Commits, merges and pushes the ClearHead workspace through the tiny-server hub.
+# Offline exits 0 quietly; a conflict or unsafe repo state fails and notifies.
+[Unit]
+Description=Sync the ClearHead workspace with the tiny-server hub
+ConditionPathIsDirectory=%h/.local/share/clearhead/.git
+OnFailure=notify-failure@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/personal-os-workspace-sync %h/.local/share/clearhead
