@@ -30,6 +30,7 @@ dot_local/
 {{ end }}
 
 archive/
+tests/
 wiki/
 intentions/*
 Session.vim
