@@ -1,5 +1,4 @@
 {
   "name": "dotfiles_config",
   "dockerFile": "../Dockerfile",
-  "forwardPorts": [6666],
 }
