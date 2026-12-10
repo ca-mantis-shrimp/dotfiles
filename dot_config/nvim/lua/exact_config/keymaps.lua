@@ -73,10 +73,18 @@ wk.add({
 
 -- Navigation Keymaps that dont use leader keys dont need to be tested with which-key, so we can register them directly
 -- largely replaces fancy window management plugins like smart-splits since we dont need tmux integration
-vim.keymap.set("n", "<C-h>", "<C-w><C-h>", { desc = "Move focus to the left window" })
-vim.keymap.set("n", "<C-l>", "<C-w><C-l>", { desc = "Move focus to the right window" })
-vim.keymap.set("n", "<C-j>", "<C-w><C-j>", { desc = "Move focus to the lower window" })
-vim.keymap.set("n", "<C-k>", "<C-w><C-k>", { desc = "Move focus to the upper window" })
+-- At the edge of nvim's windows the same key moves to the neighbouring Rex pane (=rex-core step 5).
+local function move(key, rex_direction)
+  return function()
+    local before = vim.fn.winnr()
+    vim.cmd.wincmd(key)
+    if vim.fn.winnr() == before and vim.env.REX_BLOCK then vim.system({ "rex", "focus", rex_direction }) end
+  end
+end
+vim.keymap.set("n", "<C-h>", move("h", "left"), { desc = "Move focus to the left window or Rex pane" })
+vim.keymap.set("n", "<C-l>", move("l", "right"), { desc = "Move focus to the right window or Rex pane" })
+vim.keymap.set("n", "<C-j>", move("j", "down"), { desc = "Move focus to the lower window or Rex pane" })
+vim.keymap.set("n", "<C-k>", move("k", "up"), { desc = "Move focus to the upper window or Rex pane" })
 vim.keymap.set("n", "<C-s>", "<cmd>w<CR>", { desc = "Save current Buffer" })
 wk.add({
   { "<leader>w", group = "[w]orkspace" },
