@@ -18,17 +18,8 @@ require("sidekick").setup({
       claude_admin = {
         cmd = { "claude", "--dangerously-skip-permissions" },
       },
-      -- The facilitator lives in shpool, not nvim: it outlives this server and always runs from its own repo,
-      -- whatever nvim's cwd. -f takes the session from any older view. NVIM is the fixed --listen socket.
-      -- shpool gives --cmd a bare PATH (/usr/bin:/bin:...), so a login shell restores ~/.local/bin and the rest.
-      facilitator = {
-        cmd = {
-          "shpool", "attach", "-f",
-          "--dir", vim.fn.expand("~/Products/assistant"),
-          "--cmd", "bash -lc 'exec env NVIM=/run/user/1000/nvim/server.sock claude --dangerously-skip-permissions'",
-          "facilitator",
-        },
-      },
+      -- The facilitator lives in a Rex pane, not here: chat agents run in Rex, and nv opens nvims of its own to show
+      -- things (assistant =rex-core, 2026-12-10).
       -- The focus agent: ~/.pomodoro/hooks/start opens it in the focused action's repo. Attach only, never create:
       -- a bare "focus" session would make the hook think the agent is already up.
       focus = {
