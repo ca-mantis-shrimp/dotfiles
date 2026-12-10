@@ -78,22 +78,6 @@ vim.keymap.set("n", "<C-l>", "<C-w><C-l>", { desc = "Move focus to the right win
 vim.keymap.set("n", "<C-j>", "<C-w><C-j>", { desc = "Move focus to the lower window" })
 vim.keymap.set("n", "<C-k>", "<C-w><C-k>", { desc = "Move focus to the upper window" })
 vim.keymap.set("n", "<C-s>", "<cmd>w<CR>", { desc = "Save current Buffer" })
-local function change_scale_factor(delta)
-  vim.g.neovide_scale_factor = (vim.g.neovide_scale_factor * delta)
-  return nil
-end
-
--- we have to do some special hotkeys for when we are using a GUI client to adjust the scale factor which goes into how we actually zoom in and out
-vim.keymap.set("n", "<C-=>", function()
-  change_scale_factor(1.25)
-end, { desc = "Increase Neovide scale factor" })
-vim.keymap.set("n", "<C-->", function()
-  change_scale_factor(1 / 1.25)
-end, { desc = "Decrease Neovide scale factor" })
-vim.keymap.set("n", "<C-[>", function()
-  vim.g.neovide_scale_factor = 1
-end, { desc = "Reset Neovide scale factor" })
-
 wk.add({
   { "<leader>w", group = "[w]orkspace" },
   {

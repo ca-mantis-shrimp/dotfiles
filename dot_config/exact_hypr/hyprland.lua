@@ -1,7 +1,7 @@
 local mod = "SUPER"
 local terminal = "uwsm app ghostty"
 local browser = "uwsm app qutebrowser"
-local editor = "uwsm app neovide"
+local editor = "uwsm app rex-rune" -- nvim lives in Rex panes (=rex-core, 2026-12-10)
 local menu = "walker"
 
 -- ── autostart ────────────────────────────────────────────────────────────────

@@ -41,4 +41,13 @@ vim.opt.breakindent = true
 vim.opt.number = true
 vim.opt.relativenumber = true
 vim.g.have_nerd_font = true
-vim.g.neovide_scale_factor = 1.0
+-- Yanks to + and * reach the terminal client's clipboard over OSC 52, so they work through Rex from any machine.
+-- Rex Rune never answers OSC 52 reads, so "+p pastes the last yank instead of asking the terminal; paste from
+-- outside nvim through the terminal (Rex =rex-core, 2026-12-10).
+local osc52 = require("vim.ui.clipboard.osc52")
+local function last_yank() return { vim.fn.split(vim.fn.getreg(""), "\n"), vim.fn.getregtype("") } end
+vim.g.clipboard = {
+  name = "OSC 52",
+  copy = { ["+"] = osc52.copy("+"), ["*"] = osc52.copy("*") },
+  paste = { ["+"] = last_yank, ["*"] = last_yank },
+}

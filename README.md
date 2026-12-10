@@ -17,7 +17,6 @@ We have a few big things that we use to manage the structure:
 
 - [chezmoi](https://www.chezmoi.io/) - This is the main product that manages the dotfiles, it is a great product that allows us to manage our dotfiles in a way that is portable between machines.
 - [neovim](https://neovim.io/) - This is a great tool for custom configurations and is meant to be portable between machines.
-  - [neovide](https://neovide.dev/) - This is a great gui for neovim that allows us to have a more graphical experience with neovim, it is a great product that allows us to have a more graphical experience with neovim.
 - [fish](https://fishshell.com/) - We try to keep this relatively minimal but it can be necessary for custom commands and path alterations.
 - [tailscale](https://tailscale.com/) - This is a vpn that allows us to connect our machines together in a secure way, it is a great product that allows us to access our machines from anywhere.
 - [ghostty](https://ghostty.org/) - our terminal emulator of choice that is modern and gpu accelerated
