@@ -16,10 +16,13 @@ local function tags_for(action, charter)
 end
 
 vim.keymap.set("n", "<localleader>F", function()
-  local id = require("clearhead").action_id_under_cursor()
-  if not id then
+  local ref = require("clearhead").action_id_under_cursor()
+  if not ref then
     return vim.notify("No action under cursor", vim.log.levels.WARN)
   end
+  -- the plugin hands back a CLI reference (urn:uuid:<uuid>); JSON ids and the
+  -- start hook's grep over .actions files both use the bare UUID
+  local id = ref:gsub("^urn:uuid:", "")
   local file = vim.api.nvim_buf_get_name(0)
   local cmd = { "clearhead", "read", "actions", "--file", file, "-f", "json" }
   vim.system(
