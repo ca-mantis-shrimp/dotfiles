@@ -5,6 +5,9 @@ status_path = "~/.vdirsyncer/status/"
 a = "plans_local"
 b = "plans_radicale"
 collections = ["from a", "from b"]
+# Collections are named by charter id (ClearHead Decision 74); metasync carries
+# each charter's alias, written to the vdir's displayname, to the server.
+metadata = ["displayname"]
 
 [storage plans_local]
 type = "filesystem"

@@ -9,6 +9,7 @@ WorkingDirectory=%h
 ExecStart=/usr/bin/vdirsyncer sync plans
 ExecStart=%h/.cargo/bin/clearhead sync calendar
 ExecStart=/usr/bin/vdirsyncer sync plans
+ExecStart=/usr/bin/vdirsyncer metasync plans
 Nice=10
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7

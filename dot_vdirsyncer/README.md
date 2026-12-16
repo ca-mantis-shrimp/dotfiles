@@ -10,7 +10,7 @@ Radicale at localhost:5232
         ↕ CalDAV
 vdirsyncer pair `plans`
         ↕ filesystem
-~/.local/share/clearhead/plans/<charter>/
+~/.local/share/clearhead/plans/<charter id>/
         ↕
 clearhead sync calendar
         ↕
@@ -18,7 +18,7 @@ clearhead sync calendar
 ```
 
 The full operational recipe is maintained in the
-[ClearHead CLI cookbook](https://github.com/ClearHeadToDo-Devs/clearhead-cli/blob/master/docs/cookbook/radicale-vdirsyncer.md).
+[ClearHead CLI cookbook](https://github.com/ClearHeadToDo-Devs/clearhead-core/blob/main/crates/clearhead-cli/docs/cookbook/radicale-vdirsyncer.md).
 
 ## Boundaries
 
@@ -28,7 +28,9 @@ The full operational recipe is maintained in the
   vdir.
 - Project-local `.clearhead/plans/` directories are intentionally not synced.
 - Every immediate child of the global plans directory is a charter-scoped
-  CalDAV collection.
+  CalDAV collection, named by the charter's id. Its `displayname` file holds
+  the charter's alias, and `vdirsyncer metasync` sets the server calendar's
+  name from it; a charter rename changes only that name.
 
 ## Credentials
 
@@ -49,9 +51,7 @@ The Arch packages `pass`, `radicale`, and `vdirsyncer` are tracked in chezmoi's
 package data. After installing packages and applying chezmoi:
 
 ```sh
-chezmoi apply ~/.vdirsyncer/config \
-  ~/.config/systemd/user/vdirsyncer.service \
-  ~/.config/systemd/user/vdirsyncer.timer
+chezmoi apply
 systemctl --user daemon-reload
 ```
 
@@ -80,7 +80,8 @@ collection before the timer can transport it:
 
 ```sh
 vdirsyncer discover plans
-vdirsyncer sync plans/<charter-slug>
+vdirsyncer sync plans/<charter id>
+vdirsyncer metasync plans/<charter id>
 ```
 
 Discovery is deliberately not part of the unattended timer because creating a
@@ -102,12 +103,13 @@ categories, cancellation, and an arbitrary client-generated UID.
 
 ## Timer
 
-The user timer runs the required three-stage sequence every five minutes:
+The user timer runs the required sequence every five minutes:
 
 ```sh
 vdirsyncer sync plans
 clearhead sync calendar
 vdirsyncer sync plans
+vdirsyncer metasync plans
 ```
 
 Enable it only after manual acceptance succeeds:
