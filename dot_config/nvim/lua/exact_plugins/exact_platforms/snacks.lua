@@ -12,7 +12,10 @@ require("snacks").setup({
     },
   },
   explorer = { enabled = true },
-  image = { enabled = true },
+  -- Rex speaks the kitty graphics protocol (it answered the query, 2026-12-12) but
+  -- Snacks detects terminals only by name, and Rex isn't one it knows. Drop force
+  -- once Snacks recognizes Rex: https://github.com/folke/snacks.nvim/issues/3008
+  image = { enabled = true, force = true },
   indent = { enabled = true },
   input = { enabled = true },
   picker = {
