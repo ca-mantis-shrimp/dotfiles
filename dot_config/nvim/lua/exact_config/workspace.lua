@@ -8,6 +8,11 @@ local M = {
 
 local group = vim.api.nvim_create_augroup("workspace-session", { clear = true })
 
+-- Rex restarts a program with the command it last reported (OSC 7577, signed with this token). Taken out of the
+-- environment so programs nvim starts can't report in its name.
+local rex_token = vim.env.OSC7577_TOKEN
+vim.env.OSC7577_TOKEN = nil
+
 local function notify(message, level)
   vim.notify(message, level or vim.log.levels.INFO, { title = "workspace" })
 end
@@ -37,10 +42,32 @@ local function file_exists(path)
   return path and vim.uv.fs_stat(path) ~= nil
 end
 
+-- One session per project, kept where Rex's trust rule (~/.config/rex/init.lua) allows `nvim -S` to run it.
+local function session_file(root)
+  return vim.fs.joinpath(vim.fn.stdpath("state"), "sessions", (root:gsub("/", "%%")) .. ".vim")
+end
+
+-- Tell Rex to restart this nvim with the session (https://www.superlogical.com/rex/docs/customize/resume-rules.md).
+local function report_to_rex(session_path)
+  if not rex_token then
+    return
+  end
+  local argv = { "nvim", "-S", session_path }
+  for i, arg in ipairs(argv) do
+    argv[i] = vim.base64.encode(arg)
+  end
+  -- This process is nvim's server; the terminal runs its parent, the TUI.
+  local body = ("pid=%d:time=%d:argv=%s"):format(vim.uv.os_getppid(), os.time(), table.concat(argv, ","))
+  io.stderr:write("\27]7577;", body, ":mac=", vim.fn.sha256(body .. ":" .. rex_token), "\27\\")
+end
+
 local function set_active(root, git_dir)
   M.state.root = root
   M.state.git_dir = git_dir
-  M.state.session_path = vim.fs.joinpath(git_dir, "nvim", "session.vim")
+  M.state.session_path = session_file(root)
+  if file_exists(M.state.session_path) then
+    report_to_rex(M.state.session_path)
+  end
 end
 
 local function clear_active()
@@ -114,7 +141,7 @@ function M.resolve(path)
   return {
     root = root,
     git_dir = git_dir,
-    session_path = vim.fs.joinpath(git_dir, "nvim", "session.vim"),
+    session_path = session_file(root),
   }
 end
 
@@ -138,6 +165,7 @@ function M.save_session(opts)
     return false
   end
 
+  report_to_rex(M.state.session_path)
   if not opts.silent then
     notify("saved session to " .. M.state.session_path)
   end
@@ -207,8 +235,31 @@ function M.setup()
   end, {})
 
   vim.api.nvim_create_user_command("SessionLoad", function()
-    M.load_session()
+    local target = M.resolve()
+    if target then
+      load_session(target)
+    end
   end, {})
+
+  -- One nvim per project: nvim opened in a repository with no files is that project's nvim. It comes back as you
+  -- left it, and Rex brings it back after a restart. Not for headless runs or the nvims nv opens.
+  vim.api.nvim_create_autocmd("VimEnter", {
+    group = group,
+    callback = function()
+      if #vim.api.nvim_list_uis() == 0 or vim.v.servername:find("/nv/", 1, true) then
+        return
+      end
+      local target = M.resolve()
+      if not target then
+        return
+      end
+      if vim.v.this_session ~= "" then
+        set_active(target.root, target.git_dir)
+      elseif vim.fn.argc() == 0 then
+        load_session(target)
+      end
+    end,
+  })
 
   vim.api.nvim_create_autocmd("VimLeavePre", {
     group = group,
