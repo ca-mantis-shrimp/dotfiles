@@ -60,6 +60,7 @@ function M.open(id)
     vim.wo.wrap, vim.wo.linebreak = true, true
     vim.api.nvim_buf_set_lines(0, 0, -1, false, bundle)
     vim.bo.modifiable = false
+    vim.b.review = id -- its lines carry the finding ids (Finding-Open: 6#1 ...)
     return
   end
   vim.fn.setqflist({}, " ", { title = "review " .. id, items = items })
@@ -114,18 +115,25 @@ function M.disagree()
   ask("Whole bundle: why do you disagree? ", { "--disagree" })
 end
 
--- The finding id (2#1) on the quickfix entry under the cursor in the quickfix
--- window, or on the current entry anywhere else (after :cnext into the code).
+-- The finding id (2#1) on the line under the cursor in a review note or the
+-- quickfix window, or on the current quickfix entry anywhere else (after :cnext
+-- into the code).
 local function finding()
-  local idx = vim.bo.buftype == "quickfix" and vim.fn.line(".") or vim.fn.getqflist({ idx = 0 }).idx
-  local item = vim.fn.getqflist()[idx]
-  return item and item.text:match("(%d+#%d+)")
+  local text
+  if vim.b.review then
+    text = vim.api.nvim_get_current_line()
+  else
+    local idx = vim.bo.buftype == "quickfix" and vim.fn.line(".") or vim.fn.getqflist({ idx = 0 }).idx
+    local item = vim.fn.getqflist()[idx]
+    text = item and item.text
+  end
+  return text and text:match("(%d+#%d+)")
 end
 
 local function on_finding(prompt, flag)
   local id = finding()
   if not id then
-    return vim.notify("No finding id on this quickfix entry", vim.log.levels.WARN)
+    return vim.notify("No finding id on this line", vim.log.levels.WARN)
   end
   local flags = { "--on", id }
   if flag then
