@@ -71,12 +71,8 @@ wk.add({
   { "<leader>ca", "<cmd> terminal chezmoi apply<CR>", desc = "Apply chezmoi changes to the system" },
 })
 
--- Navigation Keymaps that dont use leader keys dont need to be tested with which-key, so we can register them directly
--- largely replaces fancy window management plugins like smart-splits since we dont need tmux integration
-vim.keymap.set("n", "<C-h>", "<C-w><C-h>", { desc = "Move focus to the left window" })
-vim.keymap.set("n", "<C-l>", "<C-w><C-l>", { desc = "Move focus to the right window" })
-vim.keymap.set("n", "<C-j>", "<C-w><C-j>", { desc = "Move focus to the lower window" })
-vim.keymap.set("n", "<C-k>", "<C-w><C-k>", { desc = "Move focus to the upper window" })
+-- Keymaps that dont use leader keys dont need to be tested with which-key, so we can register them directly
+-- Moving between splits lives with smart-splits in plugins/navigation.lua
 vim.keymap.set("n", "<C-s>", "<cmd>w<CR>", { desc = "Save current Buffer" })
 wk.add({
   { "<leader>w", group = "[w]orkspace" },
