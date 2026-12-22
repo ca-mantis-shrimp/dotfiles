@@ -7,7 +7,6 @@ ExecCondition=/usr/bin/bash -c '[[ $(TZ=America/Los_Angeles date +%%H) == 02 ]]'
 ExecStartPre=-%h/Products/assistant/scripts/pace --claude
 ExecStart=%h/Products/assistant/scripts/open-arrival --once
 ExecStopPost=-%h/Products/assistant/scripts/pace --claude
-RuntimeMaxSec=62min
+RuntimeMaxSec=75min
 Nice=10
-MemoryMax=1G
 UMask=0077
