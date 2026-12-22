@@ -1,0 +1,9 @@
+[Unit]
+Description=Offer the facilitator an unassigned hour each night
+
+[Timer]
+OnCalendar=*-*-* 02:00:00 America/Los_Angeles
+Persistent=false
+
+[Install]
+WantedBy=timers.target

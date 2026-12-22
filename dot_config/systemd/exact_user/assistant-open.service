@@ -1,0 +1,13 @@
+[Unit]
+Description=Open arrival in the facilitator's study
+
+[Service]
+# Don't start late if a sleeping host wakes in the daytime.
+ExecCondition=/usr/bin/bash -c '[[ $(TZ=America/Los_Angeles date +%%H) == 02 ]]'
+ExecStartPre=-%h/Products/assistant/scripts/pace --claude
+ExecStart=%h/Products/assistant/scripts/open-arrival --once
+ExecStopPost=-%h/Products/assistant/scripts/pace --claude
+RuntimeMaxSec=62min
+Nice=10
+MemoryMax=1G
+UMask=0077
