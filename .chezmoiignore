@@ -146,6 +146,7 @@ dot_local/
 !.local/bin/okf
 !.local/bin/op
 !.local/bin/rex
+!.local/bin/rex-open-path
 !.local/bin/stripe
 !.local/bin/topiary
 !.local/bin/tree-sitter

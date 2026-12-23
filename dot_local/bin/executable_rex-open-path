@@ -1,0 +1,23 @@
+#!/bin/sh
+# Open the file a Rex pane named last; the others it names go in the quickfix list, newest first.
+# Usage: rex-open-path BLOCK, from the directory the pane's relative paths start at (Rex's open_path action).
+set -eu
+list=$(mktemp)
+trap 'rm -f "$list"' EXIT
+rex capture -s "$1" -b "$1" --unwrap --trim | tail -n 200 |
+    grep -oE '[~[:alnum:]_./@+-]*[/.][~[:alnum:]_./@+-]*(:[0-9]+)?' | tac | awk '!seen[$0]++' |
+    while IFS= read -r spot; do
+        file=${spot%%:*} line=1
+        case $spot in *:*) line=${spot##*:} ;; esac
+        case $file in '~/'*) file=$HOME/${file#??} ;; esac
+        [ -f "$file" ] || file=${file%.}   # the full stop that ends a sentence
+        [ -f "$file" ] && printf '%s:%s:%s\n' "$file" "$line" "$spot"
+    done >"$list" || true
+if [ ! -s "$list" ]; then
+    printf 'No file named in this pane. Enter closes this.'
+    read -r _
+    exit
+fi
+IFS=: read -r file line _ <"$list"
+# A file argument, not nvim -q: with no arguments, nvim here opens and later saves the project's session.
+nvim "+$line" -c "silent cgetfile $list" -c "set nofoldenable" -- "$file"
