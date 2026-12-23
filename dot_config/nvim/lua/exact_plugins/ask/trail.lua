@@ -10,9 +10,10 @@ api.nvim_set_hl(0, "AskCaption", { default = true, link = "DiagnosticInfo" })
 
 -- The file as you see it: your unsaved buffer if there is one, otherwise the disk.
 local function lines_of(path)
-  local buf = fn.bufnr("^" .. fn.escape(path, "\\^$*?[]{},") .. "$")
-  if buf > 0 and api.nvim_buf_is_loaded(buf) then
-    return api.nvim_buf_get_lines(buf, 0, -1, false)
+  for _, buf in ipairs(api.nvim_list_bufs()) do
+    if api.nvim_buf_is_loaded(buf) and vim.uv.fs_realpath(api.nvim_buf_get_name(buf)) == path then
+      return api.nvim_buf_get_lines(buf, 0, -1, false)
+    end
   end
   return fn.filereadable(path) == 1 and fn.readfile(path) or {}
 end
