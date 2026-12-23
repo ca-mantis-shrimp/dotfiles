@@ -1,0 +1,249 @@
+-- Asking never takes the editor away from you, and an answer never takes you to the wrong place.
+-- Run from the repo: nvim --clean --headless -l .tests/ask-test.lua
+local api, fn = vim.api, vim.fn
+local here = vim.fs.dirname(vim.fs.dirname(vim.fs.abspath(debug.getinfo(1, "S").source:sub(2))))
+local plugin = here .. "/dot_config/nvim/lua/exact_plugins/ask/"
+package.preload["plugins.ask.trail"] = loadfile(plugin .. "trail.lua")
+package.preload["plugins.ask"] = loadfile(plugin .. "init.lua")
+vim.g.mapleader = " "
+vim.o.swapfile = false
+local ask = require("plugins.ask")
+
+local root = vim.uv.fs_realpath(fn.tempname():match("(.*)/")) .. "/project"
+fn.mkdir(root .. "/.git", "p")
+fn.mkdir(root .. "/bin", "p")
+local function put(name, lines)
+  fn.writefile(lines, root .. "/" .. name)
+end
+put("a.txt", { "one", "two", "three", "four" })
+put("b.txt", { "  alpha", "beta", "beta", "gamma" })
+fn.writefile({ "secret" }, root .. "/../outside.txt")
+
+-- Stands in for ask-about: waits as long as the question says, then replies with that question's stops.
+put("bin/responder", {
+  "#!/bin/sh",
+  "req=$(cat)",
+  'q=$(printf %s "$req" | jq -r .question)',
+  'printf %s "$req" >"$q.req"',
+  'sleep "$(cat "$q.wait")"; cat "$q.reply"; exit "$(cat "$q.code")"',
+})
+fn.setfperm(root .. "/bin/responder", "rwx------")
+ask.command = { root .. "/bin/responder" }
+local function answer(question, stops, opts)
+  opts = opts or {}
+  put(question .. ".reply", { type(stops) == "string" and stops or vim.json.encode(stops) })
+  put(question .. ".wait", { tostring(opts.wait or 0) })
+  put(question .. ".code", { tostring(opts.code or 0) })
+end
+local function stop(file, line, expected, caption)
+  return { file = file, line = line, expected = expected, caption = caption or "because" }
+end
+
+local answered, notices = 0, {}
+api.nvim_create_autocmd("User", {
+  pattern = "AskAnswered",
+  callback = function()
+    answered = answered + 1
+  end,
+})
+vim.notify = function(text)
+  table.insert(notices, text)
+end
+local function wait(count)
+  assert(
+    vim.wait(5000, function()
+      return answered >= count
+    end, 10),
+    "no answer within five seconds"
+  )
+end
+local function mark_at(row)
+  for _, mark in ipairs(api.nvim_buf_get_extmarks(0, api.nvim_create_namespace("ask"), 0, -1, { details = true })) do
+    if mark[2] == row - 1 then
+      return mark[4].virt_text[1][1]
+    end
+  end
+end
+local function at()
+  return fn.fnamemodify(api.nvim_buf_get_name(0), ":t") .. ":" .. fn.line(".")
+end
+
+local tests = {}
+local function test(name, run)
+  table.insert(tests, { name, run })
+end
+
+test("the reply leaves cursor, draft, window and tab alone", function()
+  answer("q1", { stop("b.txt", 1, "alpha"), stop("b.txt", 4, "gamma") })
+  ask.send(0, 2, 3, "q1")
+  assert(mark_at(2) == "… asking")
+  vim.cmd("new")
+  api.nvim_buf_set_lines(0, 0, -1, false, { "draft" })
+  api.nvim_win_set_cursor(0, { 1, 3 })
+  local win = api.nvim_get_current_win()
+  wait(1)
+  assert(api.nvim_get_current_win() == win and fn.col(".") == 4 and #api.nvim_list_tabpages() == 1)
+  local request = vim.json.decode(fn.readfile(root .. "/q1.req")[1])
+  assert(request.file == "a.txt" and request.first == 2 and vim.deep_equal(request.lines, { "two", "three" }))
+end)
+
+test("follow walks the places with captions, and comes back to the draft", function()
+  local win = api.nvim_get_current_win()
+  ask.follow()
+  assert(at() == "b.txt:1", at())
+  local captions = api.nvim_buf_get_extmarks(0, api.nvim_create_namespace("ask-trail"), 0, -1, { details = true })
+  assert(#captions == 2 and captions[1][4].virt_lines[1][1][1]:match("1/2 because"))
+  vim.cmd("lnext")
+  assert(at() == "b.txt:4", at())
+  vim.cmd("lfirst")
+  assert(at() == "a.txt:2", "the question's own place comes first: " .. at())
+  ask.follow()
+  assert(api.nvim_get_current_win() == win and fn.getline(1) == "draft" and fn.col(".") == 4)
+  assert(#api.nvim_list_tabpages() == 1)
+  assert(#api.nvim_buf_get_extmarks(fn.bufnr("b.txt"), api.nvim_create_namespace("ask-trail"), 0, -1, {}) == 0)
+  vim.cmd("bwipeout!")
+  assert(mark_at(2) == "○ 2 places")
+end)
+
+test("several questions can be out at once, and each answer lands on its own mark", function()
+  answer("slow", { stop("b.txt", 1, "alpha") }, { wait = 0.4 })
+  answer("fast", { stop("b.txt", 4, "gamma"), stop("a.txt", 1, "one") })
+  ask.send(0, 1, 1, "slow")
+  ask.send(0, 4, 4, "fast")
+  wait(2)
+  assert(mark_at(1) == "… asking" and mark_at(4) == "● 2 places")
+  api.nvim_buf_set_lines(0, 0, 0, false, { "typed above" })
+  wait(3)
+  assert(mark_at(2) == "● 1 place" and mark_at(5) == "● 2 places", "marks follow their text")
+  api.nvim_win_set_cursor(0, { 5, 0 })
+  ask.follow()
+  assert(at() == "b.txt:4", "the answer under the cursor wins")
+  ask.follow()
+end)
+
+test("captions fit a narrow window, and a stop inside a closed fold is opened", function()
+  local columns = vim.o.columns
+  vim.o.columns = 40
+  local trail = require("plugins.ask.trail")
+  local long = ("several words that go on "):rep(6)
+  assert(trail.open(root, "q", nil, { stop("b.txt", 1, "alpha", long), stop("b.txt", 4, "gamma") }))
+  local caption = api.nvim_buf_get_extmarks(0, api.nvim_create_namespace("ask-trail"), 0, 0, { details = true })[1]
+  for _, row in ipairs(caption[4].virt_lines) do
+    assert(fn.strdisplaywidth(row[1][1]) <= 40, row[1][1])
+  end
+  vim.wo.foldmethod = "manual"
+  vim.cmd("2,4fold")
+  vim.cmd("lnext")
+  api.nvim_exec_autocmds("CursorMoved", {})
+  assert(at() == "b.txt:4" and fn.foldclosed(4) == -1, "still folded")
+  trail.close()
+  vim.o.columns = columns
+end)
+
+test("a moved line is found again; a gone or ambiguous one is never guessed", function()
+  put("b.txt", { "new first", "  alpha", "beta", "beta", "gamma" })
+  local trail = require("plugins.ask.trail")
+  vim.cmd("silent! bwipeout! " .. root .. "/b.txt")
+  assert(select(2, trail.locate(root, stop("b.txt", 1, "alpha"))) == 2)
+  assert(trail.locate(root, stop("b.txt", 1, "beta")) == nil)
+  assert(select(2, trail.locate(root, stop("b.txt", 4, "beta"))) == 4)
+  assert(trail.locate(root, stop("b.txt", 1, "delta")) == nil)
+  assert(select(2, trail.locate(root, stop("a.txt", 1, "one"))) == 2, "unsaved text counts")
+end)
+
+test("a place outside the project is refused", function()
+  local trail = require("plugins.ask.trail")
+  assert(trail.locate(root, stop("../outside.txt", 1, "secret")) == nil)
+  assert(trail.locate(root, stop("missing.txt", 1, "x")) == nil)
+  vim.uv.fs_symlink(root .. "/../outside.txt", root .. "/link.txt")
+  assert(trail.locate(root, stop("link.txt", 1, "secret")) == nil)
+end)
+
+test("a failure waits like an answer and says why", function()
+  answer("bad", "not json", { code = 1 })
+  api.nvim_win_set_cursor(0, { 1, 0 })
+  ask.send(0, 1, 1, "bad")
+  wait(4)
+  assert(mark_at(1) == "✗ ask failed")
+  ask.follow()
+  assert(notices[#notices]:match("^Ask failed: bad"))
+  assert(mark_at(1) == nil)
+  ask.command = { root .. "/bin/none" }
+  ask.send(0, 1, 1, "gone")
+  assert(mark_at(1) == "✗ ask failed", "a missing command is a failure, not an error")
+  ask.dismiss()
+end)
+
+test("a dropped question leaves no mark and its late answer is ignored", function()
+  ask.command = { root .. "/bin/responder" }
+  answer("late", { stop("b.txt", 5, "gamma") }, { wait = 0.2 })
+  local before = answered
+  ask.send(0, 1, 1, "late")
+  ask.dismiss()
+  vim.wait(500)
+  assert(answered == before and mark_at(1) == nil)
+end)
+
+test("where questions share a place, the unread answer comes first", function()
+  ask.command = { root .. "/bin/responder" }
+  answer("first", { stop("b.txt", 5, "gamma") })
+  answer("second", { stop("b.txt", 2, "alpha") })
+  local before = answered
+  ask.send(0, 1, 1, "first")
+  wait(before + 1)
+  ask.follow()
+  ask.follow()
+  ask.send(0, 1, 1, "second")
+  wait(before + 2)
+  ask.follow()
+  assert(at() == "b.txt:2", at())
+  ask.follow()
+end)
+
+test("the motion key asks about what the motion covers", function()
+  answer("motion", { stop("b.txt", 5, "gamma") })
+  vim.ui.input = function(_, done)
+    done("motion")
+  end
+  api.nvim_win_set_cursor(0, { 2, 0 })
+  local before = answered
+  api.nvim_feedkeys(" kj", "xm", false)
+  wait(before + 1)
+  local request = vim.json.decode(fn.readfile(root .. "/motion.req")[1])
+  assert(request.first == 2 and request.last == 3, vim.inspect(request))
+end)
+
+test("ask-about uses the subscription login, never an API key", function()
+  local reply = vim.json.encode({ stops = { stop("a.txt", 1, "one") } })
+  put(
+    "bin/claude",
+    { "#!/bin/sh", '[ -z "${ANTHROPIC_API_KEY-}" ] || exit 9', 'echo \'{"structured_output":' .. reply .. "}'" }
+  )
+  put("bin/codex", {
+    "#!/bin/sh",
+    '[ -z "${OPENAI_API_KEY-}" ] || exit 9',
+    'while [ "$1" != --output-last-message ]; do shift; done',
+    "echo '" .. reply .. '\' >"$2"',
+  })
+  for _, model in ipairs({ "claude", "codex" }) do
+    fn.setfperm(root .. "/bin/" .. model, "rwx------")
+    local result = vim
+      .system({ "sh", here .. "/dot_local/bin/executable_ask-about", model }, {
+        stdin = "{}",
+        text = true,
+        env = { PATH = root .. "/bin:" .. vim.env.PATH, ANTHROPIC_API_KEY = "x", OPENAI_API_KEY = "x" },
+      })
+      :wait()
+    assert(result.code == 0 and vim.json.decode(result.stdout)[1].file == "a.txt", model .. ": " .. result.stderr)
+  end
+end)
+
+vim.cmd.edit(root .. "/a.txt")
+local failed = false
+for _, case in ipairs(tests) do
+  local ok, err = xpcall(case[2], debug.traceback)
+  io.stdout:write((ok and "ok    " or "FAIL  ") .. case[1] .. "\n" .. (ok and "" or err .. "\n"))
+  failed = failed or not ok
+end
+fn.delete(root, "rf")
+os.exit(failed and 1 or 0)

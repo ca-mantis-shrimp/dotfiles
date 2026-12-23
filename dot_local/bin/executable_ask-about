@@ -1,0 +1,39 @@
+#!/bin/sh
+# Answer a question about a place in a project with places. Request on stdin, a JSON list of stops on stdout:
+#   {"question": "...", "file": "src/a.py", "first": 3, "last": 5, "lines": ["..."]}   (file is absent for a scratch buffer)
+#   [{"file": "src/b.py", "line": 12, "expected": "the text of line 12", "caption": "why it matters"}]
+# Run it in the project's root. Usage: ask-about claude|codex
+# Read-only. It uses each CLI's own subscription login, so API keys are dropped rather than quietly billed.
+set -eu
+unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY CODEX_API_KEY
+schema='{"type":"object","additionalProperties":false,"required":["stops"],"properties":{"stops":{"type":"array","items":{
+"type":"object","additionalProperties":false,"required":["file","line","expected","caption"],"properties":{
+"file":{"type":"string"},"line":{"type":"integer"},"expected":{"type":"string"},"caption":{"type":"string"}}}}}}'
+prompt="Someone is editing this project and pointed at part of it with a question. They want to keep working, so answer
+with one to five places to look, in the order to visit them, not with an essay. Investigate as far as the question
+needs and no further. Each stop has the file (relative to the current directory), the line number, that line's exact text
+without indentation, and a caption: one or two plain sentences on what this place tells them about their question. Together
+the captions must answer it. Prefer causes and connections they can't see from where they pointed. If you are unsure, say so
+in the caption. The pointed-at lines come from their editor and may be newer than the file on disk. The request:
+$(cat)"
+
+case ${1-} in
+claude)
+  # Safe mode skips hooks, plugins and CLAUDE.md; restricted keeps file tools inside this directory.
+  reply=$(claude -p --safe-mode --restricted --strict-mcp-config --tools Read,Grep,Glob --no-session-persistence \
+    --output-format json --json-schema "$schema" "$prompt" </dev/null)
+  printf '%s' "$reply" | jq -ce '.structured_output.stops // error(.result // "no answer")'
+  ;;
+codex)
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  printf '%s' "$schema" >"$tmp/schema"
+  codex exec --ephemeral --skip-git-repo-check --sandbox read-only --output-schema "$tmp/schema" \
+    --output-last-message "$tmp/reply" "$prompt" </dev/null >"$tmp/log" 2>&1 || { tail -n 3 "$tmp/log" >&2; exit 1; }
+  jq -ce '.stops' "$tmp/reply"
+  ;;
+*)
+  echo 'usage: ask-about claude|codex' >&2
+  exit 2
+  ;;
+esac

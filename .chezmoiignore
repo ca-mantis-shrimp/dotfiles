@@ -47,6 +47,7 @@ dot_local/
 .local/*
 !.local/bin
 .local/bin/*
+!.local/bin/ask-about
 !.local/bin/chezmoi-diff
 !.local/bin/chezmoi-pager
 !.local/bin/nv
@@ -127,6 +128,7 @@ dot_local/
 .local/*
 !.local/bin
 .local/bin/*
+!.local/bin/ask-about
 !.local/bin/chezmoi-diff
 !.local/bin/chezmoi-pager
 !.local/bin/copilot-language-server
