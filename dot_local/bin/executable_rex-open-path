@@ -1,12 +1,25 @@
 #!/bin/sh
-# Open the file a Rex pane named last; the others it names go in the quickfix list, newest first.
+# Open what a Rex pane named last: a file, or a ClearHead action by its =alias, at its line. The others it names go in
+# the quickfix list, newest first.
 # Usage: rex-open-path BLOCK, from the directory the pane's relative paths start at (Rex's open_path action).
 set -eu
+
+# file:line of an action: this project's own alias first, then any project meta-analysis knows.
+action() {
+    for dir in . "$HOME/Products/meta-analysis"; do
+        id=$(cd "$dir" && clearhead show action "$1" --json 2>/dev/null | jq -er '.actions[0].id') || continue
+        (cd "$dir" && clearhead locate "$id" 2>/dev/null) | jq -er '.[0] | select(.file) | "\(.file):\(.line)"' && return
+    done
+    return 1
+}
+
 list=$(mktemp)
 trap 'rm -f "$list"' EXIT
 rex capture -s "$1" -b "$1" --unwrap --trim | tail -n 200 |
-    grep -oE '[~[:alnum:]_./@+-]*[/.][~[:alnum:]_./@+-]*(:[0-9]+)?' | tac | awk '!seen[$0]++' |
+    grep -oE '(^|[[:space:]("'"'"'`])=[a-z0-9][a-z0-9-]+|[~[:alnum:]_./@+-]*[/.][~[:alnum:]_./@+-]*(:[0-9]+)?' |
+    sed 's/^[^=]*=/=/' | tac | awk '!seen[$0]++' | head -n 40 |
     while IFS= read -r spot; do
+        case $spot in =*) at=$(action "${spot#=}") && printf '%s:%s\n' "$at" "$spot"; continue ;; esac
         file=${spot%%:*} line=1
         case $spot in *:*) line=${spot##*:} ;; esac
         case $file in '~/'*) file=$HOME/${file#??} ;; esac
@@ -14,7 +27,7 @@ rex capture -s "$1" -b "$1" --unwrap --trim | tail -n 200 |
         [ -f "$file" ] && printf '%s:%s:%s\n' "$file" "$line" "$spot"
     done >"$list" || true
 if [ ! -s "$list" ]; then
-    printf 'No file named in this pane. Enter closes this.'
+    printf 'No file or =alias found in this pane. Enter closes this.'
     read -r _
     exit
 fi

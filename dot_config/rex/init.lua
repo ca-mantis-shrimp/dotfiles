@@ -6,10 +6,10 @@ rex.set("resume.trust.nvim", {
   command = { "nvim", "-S", rex.match.under("~/.local/state/nvim/sessions") },
 })
 
--- Read the file this pane just named, in nvim over the pane; :q comes back. Works over full-screen programs too.
+-- Read the file or =alias this pane just named, in nvim over the pane; :q comes back. Works over full-screen programs too.
 rex.action{
   name = "open_path",
-  title = "Open the File Named Here",
+  title = "Open the File or Action Named Here",
   run = function(ctx)
     local proc = rex.block.call("com.superlogical.terminal", "process", { block_id = ctx.block_id }) or {}
     local at = proc.foreground or proc.child or {}
