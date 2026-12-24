@@ -11,3 +11,8 @@
 .local/bin/cljfmt
 .local/bin/tree-sitter
 {{ end -}}
+# Rex Rune ships Tokyo Night itself (2026-12-24).
+.config/rex-rune/themes/tokyonight_day
+.config/rex-rune/themes/tokyonight_moon
+.config/rex-rune/themes/tokyonight_night
+.config/rex-rune/themes/tokyonight_storm
