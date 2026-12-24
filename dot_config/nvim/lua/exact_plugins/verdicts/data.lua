@@ -22,11 +22,13 @@ end
 
 -- One landing from its agent show --all lines:
 -- { id, note, judged = "agrees"|"disagrees"|nil, findings = { { id, severity, file,
---   lnum, text, fixed, status = "agrees"|"disagrees"|"comments"|nil } } }.
+--   lnum, text, fixed, open, status = "agrees"|"disagrees"|"comments"|nil } } }.
+-- Every review round restates what it still finds, so only the last round's unfixed
+-- findings are open; the earlier ones are history.
 -- A finding's status is my latest agree or disagree; a comment counts only alone.
 function M.parse(id, lines)
   local landing = { id = id, findings = {} }
-  local by_id, header = {}, ""
+  local by_id, header, last_round = {}, "", nil
   for _, line in ipairs(lines) do
     local file, lnum, rest = line:match("^(/[^:]+):(%d+): (.*)")
     local severity, fid, text
@@ -35,6 +37,7 @@ function M.parse(id, lines)
     end
     if line:match("^#") then
       header = line
+      last_round = line:match("^# review [^/]+/(%d+)") or last_round
       local f, verb = line:match("^# finding (%d+#%d+): human (%a+)")
       local finding = f and by_id[f]
       if finding and (verb ~= "comments" or not finding.status) then
@@ -53,6 +56,9 @@ function M.parse(id, lines)
       by_id[fid] = finding
       table.insert(landing.findings, finding)
     end
+  end
+  for _, finding in ipairs(landing.findings) do
+    finding.open = not finding.fixed and finding.id:match("^%d+") == last_round
   end
   return landing
 end
