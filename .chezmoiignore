@@ -57,6 +57,10 @@ dot_local/
 {{ if ne .chezmoi.hostname "dabdesktop" }}
 # Diagnoses a dark wake from sleep on the desktop's Nvidia GPU.
 .local/bin/wake-debug
+# The headset is plugged in here.
+.local/bin/headset-talk
+.config/systemd/user/headset-talk.service
+.config/systemd/user/default.target.wants/headset-talk.service
 {{ end }}
 
 {{ if ne .chezmoi.hostname "mini-travel-server" }}

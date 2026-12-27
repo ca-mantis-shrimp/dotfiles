@@ -1,0 +1,12 @@
+[Unit]
+Description=Talk to agents with the headset's button
+After=pipewire.service
+
+[Service]
+ExecStart=%h/.local/bin/headset-talk
+# Also waits for the headset: it exits when the headset is unplugged.
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

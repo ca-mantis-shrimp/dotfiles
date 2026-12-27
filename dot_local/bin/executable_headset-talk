@@ -1,0 +1,103 @@
+#!/usr/bin/python3
+"""Talk to the agent you heard last with the headset's button, whatever window has focus.
+
+Tap to start and stop talking, double tap to send, triple tap to clear. Any tap silences speech. The words go to
+scripts/hear on devbox, which finds the agent; right Alt (Vocalinux) still types into the focused window.
+The button only reports taps, never a hold. While recording, any taps just stop, so nothing half-said is sent.
+"""
+import glob
+import os
+import queue
+import select
+import shlex
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+import evdev
+
+NAME = os.environ.get("TALK_BUTTON", "Yealink Yealink HA64 Pro")
+DOUBLE = 0.45  # seconds to wait for another tap
+SILENCE = ["pkill", "-x", "pw-cat"]
+TONES = (glob.glob("/usr/lib/python3*/site-packages/vocalinux/resources/sounds/") or [""])[0]  # moves with each Python
+HEAR = shlex.split(os.environ.get("TALK_HEAR", "ssh -o BatchMode=yes -o ConnectTimeout=5 agent-facilitator@devbox "
+                                  "PATH=.local/bin:/usr/local/bin:/usr/bin Products/assistant/scripts/hear"))
+
+
+def button():
+    for path in evdev.list_devices():
+        device = evdev.InputDevice(path)
+        if device.name == NAME and evdev.ecodes.BTN_0 in device.capabilities().get(evdev.ecodes.EV_KEY, []) \
+                and evdev.ecodes.EV_ABS not in device.capabilities():
+            return device
+    sys.exit(f"headset-talk: no button on {NAME}")
+
+
+def tapped(device, timeout=None):
+    """Wait for one tap; False when none comes in time."""
+    while select.select([device], [], [], timeout)[0]:
+        if any(e.type == evdev.ecodes.EV_KEY and e.value == 1 for e in device.read()):
+            return True
+    return False
+
+
+def tone(name):
+    subprocess.Popen(["pw-play", f"{TONES}{name}.wav"], stderr=subprocess.DEVNULL)
+
+
+def run_hear(args, audio):
+    """Run hear on devbox, trying again while the network is down (ssh exits 255), for 30 seconds in all."""
+    end = time.monotonic() + 30
+    while (left := end - time.monotonic()) > 1:
+        if audio:
+            audio.seek(0)
+        try:
+            code = subprocess.run(HEAR + args, stdin=audio or subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=left).returncode
+        except subprocess.TimeoutExpired:
+            return False
+        if code != 255:
+            return code == 0
+        time.sleep(0.5)
+    return False
+
+
+def deliver(jobs):
+    """One job at a time, so a quick double tap still sends after the words have arrived."""
+    while True:
+        args, audio, done = jobs.get()
+        ok = run_hear(args, audio)
+        print("headset-talk:", args or "words", "ok" if ok else "FAILED", flush=True)
+        if done or not ok:
+            tone(done if ok else "drop_stop")
+
+
+def main():
+    device, jobs, recorder, audio = button(), queue.Queue(), None, None
+    threading.Thread(target=deliver, args=(jobs,), daemon=True).start()
+    print(f"headset-talk: ready on {device.path}", flush=True)
+    while tapped(device):
+        subprocess.run(SILENCE)
+        count = 1
+        while count < 3 and tapped(device, DOUBLE):
+            count += 1
+        if recorder:
+            recorder.send_signal(signal.SIGINT)
+            recorder.wait()
+            recorder = None
+            tone("voca_stop")
+            jobs.put(([], open(audio.name, "rb"), "step_stop"))
+            audio.close()  # deletes it; the job holds it open
+        elif count == 1:
+            audio = tempfile.NamedTemporaryFile(suffix=".wav")
+            recorder = subprocess.Popen(["pw-record", "--rate", "16000", "--channels", "1", audio.name])
+            tone("voca_start")
+            jobs.put((["--start"], None, None))  # settle who this answers now, before anyone else speaks
+        else:
+            jobs.put((["--send"], None, "glass_stop") if count == 2 else (["--clear"], None, "soft_stop"))
+
+
+if __name__ == "__main__":
+    main()
