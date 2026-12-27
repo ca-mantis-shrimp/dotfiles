@@ -1,0 +1,13 @@
+[Unit]
+Description=Speak what agents queue with say, on the desktop
+
+[Service]
+# Another voice: systemctl --user edit assistant-voice, then Environment=SAY_VOICE=jean
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+ExecStart=%h/Products/assistant/scripts/speak
+Restart=on-failure
+RestartSec=10
+Nice=5
+
+[Install]
+WantedBy=default.target
