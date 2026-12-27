@@ -24,9 +24,11 @@ rex.action{
     if not split and place ~= "float" then error("place is float, right, left, above or below", 0) end
     local proc = rex.block.call("com.superlogical.terminal", "process", { block_id = ctx.block_id }) or {}
     local at = proc.foreground or proc.child or {}
+    -- The pane's machine finds its own $HOME: the desktop's config also opens panes on devbox, where the home differs.
+    local command = { "sh", "-c", 'exec "$HOME/.local/bin/rex-open-path" "$1"', "sh", ctx.block_id }
     local layout = rex.layout.block{
       flavor = "com.superlogical.terminal.shell",
-      options = { command = { os.getenv("HOME") .. "/.local/bin/rex-open-path", ctx.block_id }, cwd = at.cwd },
+      options = { command = command, cwd = at.cwd },
     }
     local _, err
     if split then
