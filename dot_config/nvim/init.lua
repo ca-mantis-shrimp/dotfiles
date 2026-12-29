@@ -29,6 +29,7 @@ require("plugins.ask")
 -- Finally, we set keymaps and autocmds last because they may depend on plugins being loaded and configured first, and we want to ensure that all plugins are available before we set up keymaps and autocmds that may rely on them.
 require("config.keymaps")
 require("config.autocmds")
+require("config.mode")
 
 -- trying out the new ui2 of vim
 require("vim._core.ui2").enable({})
