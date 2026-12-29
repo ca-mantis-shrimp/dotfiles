@@ -146,6 +146,7 @@ dot_local/
 !.local/bin/java
 !.local/bin/nv
 !.local/bin/nvc
+!.local/bin/neorex
 !.local/bin/nrepl-*
 !.local/bin/say
 !.local/bin/agent-sessions
@@ -160,6 +161,7 @@ dot_local/
 !.local/lib
 .local/lib/*
 !.local/lib/jdk
+!.local/lib/neorex
 {{ end }}
 
 # Written by `rex server install` on each machine (meta-analysis DECISIONS.md, 'A Rex server on every

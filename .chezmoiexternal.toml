@@ -59,6 +59,15 @@
     executable = true
     checksum.sha256 = "d48add0e8ee71bf0cf144e6945f2ccb536087cea34a62a9152fbe63ed63531e4"
 
+# neorex: nvim whose windows are Rex panes; it takes its colors from Rex (nvim's plugins/colorschemes.lua).
+# .local/bin/neorex links to it. Restart a running neorex after a bump. Checksum from upstream's checksums.txt.
+[".local/lib/neorex"]
+    type = "archive"
+    url = "https://github.com/alexrlocke/neorex/releases/download/v0.3.4/neorex-x86_64-linux.tar.gz"
+    stripComponents = 1
+    exact = true
+    checksum.sha256 = "0267d6e0bea5fe7144d417c5b6fc186b5551f0e5cdfd7867f8db62cc06e8afbf"
+
 # Copilot's LSP: inline completion and sidekick's next edit suggestions in nvim.
 # Upstream publishes no checksums; this one is from the first download.
 [".local/bin/copilot-language-server"]
