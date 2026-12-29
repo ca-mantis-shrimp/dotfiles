@@ -1,4 +1,5 @@
 vim.opt.exrc = true
+vim.cmd.helptags(vim.fn.stdpath("config") .. "/doc") -- our own modules: :help ask, :help pomodoro
 vim.opt.mouse = "a"
 vim.opt.showmode = false
 vim.opt.undofile = true

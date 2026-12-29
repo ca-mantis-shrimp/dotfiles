@@ -1,0 +1,51 @@
+*ask.txt*  Ask and Edit: hand small things to a model without leaving your place
+
+==============================================================================
+ASK                                                                      *ask*
+
+ 1. Point at some lines and ask:  |<leader>k| or |<leader>K|
+ 2. Keep working. The mark says "… asking", then "● 3 places".
+ 3. Read the answer:              |<leader>f|
+    It opens in its own tab, with a note at each place. |]l| and |[l| walk them.
+ 4. Go back to your file:         |<leader>f| again. The notes are kept.
+ 5. Finish, dropping the notes:   |<leader>F|, from the answer or on the mark.
+
+Notes are never saved: they go with |<leader>F| or when you quit.
+
+==============================================================================
+EDIT                                                                *ask-edit*
+
+ 1. Point at some lines and say what to change:  |<leader>r| or |<leader>R|
+ 2. Keep working. The change waits until you are in normal mode.
+ 3. See what changed and why:  |<leader>f|, as for an answer.
+ 4. Keep it:                   |<leader>F| drops the mark, the change stays.
+    Or take it back:           |<leader>x|, or |u| while it is the last change.
+
+It changes only this file, and saves it if you had nothing unsaved. One edit
+at a time per file. If you change the same lines first, yours win.
+
+==============================================================================
+KEYS                                                                *ask-keys*
+
+<leader>k{motion}   Ask about these lines (also a selection)       *<leader>k*
+<leader>K           Ask about this line                            *<leader>K*
+<leader>r{motion}   Edit these lines (also a selection)            *<leader>r*
+<leader>R           Edit at this line                              *<leader>R*
+<leader>f           Follow the answer here or the next unread; again  *<leader>f*
+                    to come back
+<leader>x           Take back the edit here                        *<leader>x*
+<leader>F           Finish: drop this mark, or stop one still running  *<leader>F*
+
+An empty question asks "What is going on here, and why?"
+
+==============================================================================
+MARKS                                                              *ask-marks*
+
+ …   running
+ ●   ready, not read yet
+ ○   read
+ ✗   failed: |<leader>f| says why and clears it
+
+The statusline counts the first two and the failures.
+
+ vim:tw=78:ts=8:noet:ft=help:norl:

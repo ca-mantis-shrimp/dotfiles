@@ -3,11 +3,7 @@
 -- Edit changes this one file directly, as one undo step, and marks what it changed (edit.lua). One at a time per file,
 -- in as many files as you like; the statusline counts what is running and what is ready.
 --
---   <leader>k{motion}  ask about what the motion covers (also in visual mode); <leader>K asks about this line
---   <leader>r{motion}  edit it ([r]ework; also in visual mode); <leader>R edits at this line
---   <leader>f          follow the answer or the changes under the cursor, or the next unread; again to come back
---   <leader>x          take back the edit under the cursor (u does too, while it is the last change)
---   <leader>F          drop the mark under the cursor, or the one you are following; an edit stays made
+-- Keys and workflow: :help ask (doc/ask.txt)
 --
 -- The model sits behind a command that reads the request on stdin and prints a reply: see ~/.local/bin/ask-about.
 -- Design: ~/Products/assistant/discussions/two-cursors.md

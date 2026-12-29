@@ -1,0 +1,42 @@
+*pomodoro.txt*  Pomodoro: focus on one thing, from inside nvim
+
+==============================================================================
+POMODORO                                                            *pomodoro*
+
+ 1. Start:  |,F| on a ClearHead action, or |<leader>pS| for anything else.
+ 2. Work. |<leader>ps| shows the time left.
+ 3. End:    |<leader>pf| to finish early and keep it in your history,
+            |<leader>pc| to cancel it as if it never happened.
+
+A pomodoro is 25 minutes.
+
+==============================================================================
+KEYS                                                           *pomodoro-keys*
+
+<leader>pS   Start one; it asks what for (empty means "nvim")     *<leader>pS*
+<leader>ps   Show the current one                                 *<leader>ps*
+<leader>pw   Watch: a notice when its time is up and when it ends  *<leader>pw*
+<leader>pf   Finish                                               *<leader>pf*
+<leader>pc   Cancel                                               *<leader>pc*
+<leader>pa   Open or hide the focus agent                         *<leader>pa*
+,F           In an .actions file: start one for the action here           *,F*
+
+==============================================================================
+FOCUS AGENT                                                   *pomodoro-agent*
+
+Starting with |,F| also opens an agent session in that action's project, told
+which action you are on. It spends nothing until you type to it. Join it with
+|<leader>pa|. |<leader>pS| does not open one.
+
+==============================================================================
+COMMAND LINE                                                    *pomodoro-cli*
+
+The keys run the `pomodoro` command, which also does breaks and history: >
+    pomodoro break
+    pomodoro history
+    pomodoro --help
+<
+The start, break and stop hooks are in ~/.pomodoro/hooks, and log to
+~/.pomodoro/events.log.
+
+ vim:tw=78:ts=8:noet:ft=help:norl:
