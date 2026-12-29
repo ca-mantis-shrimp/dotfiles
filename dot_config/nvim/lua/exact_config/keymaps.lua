@@ -35,7 +35,7 @@ wk.add({
 
 wk.add({
   { "<leader><tab>", group = "[tab]s" },
-  { "<leader><tab><tab>", "<cmd>tabnew<CR>", desc = "Create New [tab]" },
+  { "<leader><tab><tab>", require("config.rex").new_tab, desc = "Create New [tab]" },
   { "<leader><tab><Del>", "<cmd>tabclose<CR>", desc = "[Del]ete Current Tab" },
   { "<leader><tab>n", "<cmd>tabNext<CR>", desc = "[n]ext Tab" },
   { "<leader><tab>p", "<cmd>tabprevious<CR>", desc = "[p]revious Tab" },

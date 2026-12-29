@@ -24,9 +24,9 @@ end, { desc = "Flash Toggle" })
 require("oil").setup()
 vim.keymap.set("n", "<leader>O", "<cmd>Oil<cr>", { desc = "Open Oil" })
 
-require("smart-splits").setup()
--- Alt moves between splits, Alt+Shift resizes them. Alt is unused by Vim's defaults, so the
--- same keys work in terminal mode too (Nvim's own suggestion: :help terminal-config).
+require("smart-splits").setup({ mux = { backend = require("config.rex").backend, warn_if_unusable = false } })
+-- Alt moves between splits and, at nvim's edge, on to the next Rex pane (config.rex); Alt+Shift resizes them. Alt is
+-- unused by Vim's defaults, so the same keys work in terminal mode too (Nvim's own suggestion: :help terminal-config).
 local ss = require("smart-splits")
 for key, dir in pairs({ h = "left", j = "down", k = "up", l = "right" }) do
   vim.keymap.set({ "n", "t" }, "<A-" .. key .. ">", ss["move_cursor_" .. dir], { desc = "Move to the split " .. dir })
