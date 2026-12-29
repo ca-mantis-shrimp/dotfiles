@@ -78,3 +78,75 @@ rex.action{
     if err then error(err, 0) end
   end,
 }
+
+-- The window a block is in, and its place there as { x, y, w, h } fractions.
+local function place(block_id)
+  local function find(node)
+    if not node then return end
+    if node.block_id == block_id then return node.rect end
+    if node.split then return find(node.split.before) or find(node.split.after) end
+  end
+  for _, window in ipairs(rex.session.view{}.windows) do
+    for _, layer in ipairs(window.layers) do
+      local rect, b = find(layer.layout), layer.bounds
+      if rect then
+        return window.window_id, { b[1] + rect[1] * b[3], b[2] + rect[2] * b[4], rect[3] * b[3], rect[4] * b[4] }
+      end
+    end
+  end
+  error("that pane isn't on screen", 0)
+end
+
+-- Rex's normal mode: the pane's text opens in nvim, exactly over the pane, which keeps running underneath. The session's
+-- neorex reads it when there is one, so yanks and gF land among your files. nvim's half is config.rex.
+local function focused_block()
+  local view = rex.session.view{}
+  for _, window in ipairs(view.windows) do
+    if window.window_id == view.active_window_id then return window.focused_block_id end
+  end
+end
+
+-- neorex opens the reader's pane a moment after nvim opens its window, in the tab neorex is in.
+local function float_new_pane_over(block_id, bounds)
+  for _ = 1, 100 do
+    local reader = focused_block()
+    if reader ~= block_id then
+      local _, err = rex.session.move_block{ block_id = reader, anchor_block_id = block_id }
+      if err then error(err, 0) end
+      _, err = rex.session.float_block{ block_id = reader, bounds = bounds }
+      if err then error(err, 0) end
+      rex.session.focus_block{ block_id = reader }
+      return
+    end
+    rex.exec{ "sleep", "0.005" }
+  end
+  error("neorex didn't open a pane", 0)
+end
+
+rex.action{
+  name = "read_pane",
+  title = "Read This Pane in nvim",
+  run = function(ctx)
+    local front = program(ctx.block_id)
+    if front.name == "nvim" or front.name == "neorex" then return end
+    local window_id, bounds = place(ctx.block_id)
+    local size = rex.block.call("com.superlogical.terminal", "size", { block_id = ctx.block_id }) or {}
+    local pane = rex.json.encode{ block = ctx.block_id, columns = size.columns, cwd = front.cwd }
+    local state = os.getenv("XDG_STATE_HOME") or (os.getenv("HOME") .. "/.local/state")
+    rex.session.focus_block{ block_id = ctx.block_id }
+    local neorex = rex.exec({
+      "nvim", "--clean", "--server", state .. "/nvim/neorex/" .. ctx.session_id:gsub("^session:", ""), "--remote-expr",
+      ("luaeval('require([[config.rex]]).read(vim.json.decode(_A))', '%s')"):format((pane:gsub("'", "''"))),
+    }, { timeout = 3 })
+    if neorex and neorex.ok then return float_new_pane_over(ctx.block_id, bounds) end
+    local _, err = rex.session.new_layer{
+      window_id = window_id, bounds = bounds, focus = true,
+      layout = rex.layout.block{
+        flavor = "com.superlogical.terminal.shell",
+        options = { command = { "nvim", "rex://" .. ctx.block_id }, cwd = front.cwd },
+      },
+    }
+    if err then error(err, 0) end
+  end,
+}
+rex.bind("ctrl+alt+n", "read_pane")
