@@ -266,8 +266,17 @@ drop() {
     echo "couldn't put the action back to not started" >&2
 }
 
+ended() { # <run>
+  local now
+  now=$(agent-result "$1" 2>/dev/null | jq -r .state) || true # it fails when the session did
+  case $now in '' | preparing | running) return 1 ;; esac
+}
+
 list() {
   for meta in "$state"/*/meta.json; do
+    # Nobody may have been waiting when it ended, as when the editor was closed: find out now.
+    [ ! -f "$meta" ] || [ -f "${meta%/*}/done.json" ] || ! ended "$(jq -r .run "$meta")" ||
+      (wait_for "$(basename "${meta%/*}")") >/dev/null 2>&1 || true
     [ ! -f "$meta" ] || jq -c --arg state "$(jq -r .state "${meta%/*}/done.json" 2>/dev/null)" \
       '. + {state: (if $state == "" then "working" else $state end)}' "$meta"
   done | jq -cs .

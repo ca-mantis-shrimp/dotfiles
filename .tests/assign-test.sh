@@ -35,10 +35,12 @@ stub agent-stop <<<'echo "agent-stop $*" >>"$LOG"'
 # The fields of a real session record (agent-sandbox, 2026-12-31): a good one is "finished" with "ok": true.
 stub agent-result <<'END'
 n=${1#*/}
+if [ "${2-}" != --wait ] && [ -e "$STUB/slow" ]; then echo '{"state": "running"}'; exit 3; fi
 while [ -e "$STUB/slow" ] && [ ! -e "$STUB/ended.$n" ] && [ ! -e "$STUB/session.$n" ]; do sleep 0.05; done
 jq -n --arg state "$(cat "$STUB/session.$n" 2>/dev/null || cat "$STUB/session")" \
   '{n: 1, state: $state, ok: ($state == "finished"), closing: "my report"} +
     if $state == "finished" then {outcome: $state, exit: 0} else {outcome: "failed:exit:1", exit: 1} end'
+[ "$(cat "$STUB/session")" = finished ]
 END
 stub agent-harvest <<<'git fetch -q "$STUB/clone" "+agent/ws:agent/ws" 2>/dev/null; true'
 # Works in a clone of HEAD, like the sandbox, by sourcing $AGENT_DO there.
@@ -317,6 +319,22 @@ echo failed >"$tmp/session"
 assigned "sed -i s/^2$/two/ lines; $commit_all"
 check state failed "$(jq -r .state <<<"$reply")"
 check "accept is refused" "there is no commit to accept" "$("$assign" accept "$id" 2>&1)"
+
+new_repo "the list knows how it ended when nobody waited"
+listed() { "$assign" list | jq -r '.[].state'; }
+printf '%s\n' "sed -i s/^2$/two/ lines; $commit_all" >"$AGENT_DO"
+touch "$tmp/slow"
+id=$("$assign" start urn:uuid:1 .)
+check "while it works" working "$(listed)"
+rm "$tmp/slow"
+check "once it ended" ready "$(listed)"
+"$assign" accept "$id" >/dev/null
+check "it can be accepted" two "$(sed -n 2p lines)"
+rm -rf "$tmp/clone"
+echo "sed -i s/^3$/three/ lines; $commit_all" >"$AGENT_DO"
+"$assign" start urn:uuid:1 . >/dev/null
+echo failed >"$tmp/session"
+check "when it failed" failed "$(listed)"
 
 new_repo "dropping"
 assigned "sed -i s/^2$/two/ lines; $commit_all"
