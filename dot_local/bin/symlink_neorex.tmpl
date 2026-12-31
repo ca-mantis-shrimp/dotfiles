@@ -1,1 +1,4 @@
-{{ if and (eq .chezmoi.os "linux") (eq .chezmoi.arch "amd64") }}../lib/neorex/bin/neorex{{ end }}
+{{ if and (eq .chezmoi.os "linux") (eq .chezmoi.arch "amd64") -}}
+{{- /* Our build (~/Products/neorex, tab pages as Rex tabs) where there is one; delete that link to go back. */ -}}
+{{- if stat (joinPath .chezmoi.homeDir ".local/lib/neorex-tabs/bin/neorex") }}../lib/neorex-tabs/bin/neorex{{ else }}../lib/neorex/bin/neorex{{ end -}}
+{{ end }}
