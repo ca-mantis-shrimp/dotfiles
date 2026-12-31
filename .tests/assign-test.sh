@@ -325,6 +325,9 @@ check listed "urn:uuid:1 ready" "$("$assign" list | jq -r '.[] | .action + " " +
 "$assign" drop "$id"
 check "nothing left over" "[]" "$("$assign" list)$(git worktree list | tail -n +2)$(git for-each-ref refs/assign refs/heads/agent)$(git status --porcelain)"
 check "the action" "clearhead update action urn:uuid:1 --state not-started" "$(tail -n 1 "$LOG")"
+: >"$LOG"
+check "dropping it again is fine, and changes nothing" "0" "$("$assign" drop "$id" 2>&1; echo $?)$(cat "$LOG")"
+check "dropping nothing is a mistake" 1 "$("$assign" drop >/dev/null 2>&1; echo $?)"
 
 new_repo "a repository that holds others"
 touch .gitmodules

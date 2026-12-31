@@ -257,6 +257,8 @@ forget() {
 }
 
 drop() {
+  # Already kept or dropped, perhaps from another editor or a shell: then what you want is so.
+  [ -z "${1-}" ] || [ -e "$state/$1" ] || return 0
   load "$1"
   [ -f "$dir/done.json" ] || agent-stop "$run" >&2 || true
   forget
