@@ -6,6 +6,9 @@ rex.set("resume.trust.nvim", {
   command = { "nvim", "-S", rex.match.under("~/.local/state/nvim/sessions") },
 })
 
+-- Lets neorex ask in Rex's palette. neorex writes this file when it starts.
+pcall(dofile, os.getenv("HOME") .. "/.local/state/neorex/rex.lua")
+
 -- The program in front in a pane.
 local function program(block_id)
   local proc = rex.block.call("com.superlogical.terminal", "process", { block_id = block_id }) or {}

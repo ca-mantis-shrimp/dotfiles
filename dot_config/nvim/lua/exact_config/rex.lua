@@ -52,7 +52,8 @@ local focused_block = [[
 
 ---Open a tab: nvim's own, or in neorex a Rex tab on this same nvim.
 function M.new_tab()
-  if not vim.g.neorex then
+  -- neorex-tabs, our build from ~/Products/neorex, makes every tab page a Rex tab; released neorex has no M.focus.
+  if not vim.g.neorex or (_G.neorex and _G.neorex.focus) then
     return vim.cmd.tabnew()
   end
   local function failed(why)
