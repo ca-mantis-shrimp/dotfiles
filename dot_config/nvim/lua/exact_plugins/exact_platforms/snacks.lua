@@ -11,7 +11,6 @@ require("snacks").setup({
       { icon = "📁", title = "Projects", section = "projects" },
     },
   },
-  explorer = { enabled = true },
   -- Rex speaks the kitty graphics protocol (it answered the query, 2026-12-12) but
   -- Snacks detects terminals only by name, and Rex isn't one it knows. Drop force
   -- once Snacks recognizes Rex: https://github.com/folke/snacks.nvim/issues/3008
@@ -62,9 +61,6 @@ vim.keymap.set("n", "<leader>:", pick("command_history"), { desc = "Search Comma
 vim.keymap.set("n", "<leader>N", function()
   Snacks.picker.notifications()
 end, { desc = "Search Notifications" })
-vim.keymap.set("n", "<leader>e", function()
-  Snacks.explorer()
-end, { desc = "Open File Explorer" })
 vim.keymap.set("n", '<leader>"', pick("registers"), { desc = "Search Registers" })
 vim.keymap.set("n", "<leader>sh", function()
   Snacks.picker.help()

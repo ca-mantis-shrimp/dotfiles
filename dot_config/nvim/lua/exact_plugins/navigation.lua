@@ -1,6 +1,5 @@
 vim.pack.add({
   "https://github.com/folke/flash.nvim",
-  "https://github.com/stevearc/oil.nvim",
   "https://github.com/mrjones2014/smart-splits.nvim",
 })
 
@@ -21,8 +20,9 @@ vim.keymap.set("c", "<c-s>", function()
   require("flash").toggle()
 end, { desc = "Flash Toggle" })
 
-require("oil").setup()
-vim.keymap.set("n", "<leader>O", "<cmd>Oil<cr>", { desc = "Open Oil" })
+-- Files are browsed with core's dir.lua (:help dir); ftplugin/directory.lua adds create, rename and delete.
+vim.keymap.set("n", "-", "<Plug>(nvim-dir-up)", { desc = "Open the parent directory" })
+vim.keymap.set("n", "<leader>e", "<cmd>edit .<cr>", { desc = "Browse the working directory" })
 
 require("smart-splits").setup({ mux = { backend = require("config.rex").backend, warn_if_unusable = false } })
 -- Alt moves between splits and, at nvim's edge, on to the next Rex pane (config.rex); Alt+Shift resizes them. Alt is
