@@ -467,6 +467,34 @@ local function say(ask, message)
 end
 review.on_say = say
 
+-- Mark what is assigned in this buffer, as `assign list` has it. An action can have been assigned again since, from a
+-- shell or another editor: then the mark it had, such as why the first one failed, is out of date.
+local function pick_up(buf, listed)
+  for _, one in ipairs(api.nvim_buf_is_loaded(buf) and listed or {}) do
+    local row = assign.row(buf, one.action)
+    local known = vim.iter(asks):find(function(ask)
+      return ask.action == one.action
+    end)
+    if row and known and known.id and known.id ~= one.id and not known.settling then
+      if known == review.here() then
+        review.close()
+      end
+      known.settled = true
+      M.dismiss(known)
+      known = nil
+    end
+    if row and not known then
+      local root, file = project_of(buf)
+      local ask = { verb = "assign", id = one.id, action = one.action, repo = one.repo, state = "asking" }
+      ask.root, ask.file, ask.question = root, file, assign.name(buf, row)
+      table.insert(asks, ask)
+      mark_action(ask, buf)
+      reveal(ask)
+      wait_for(ask)
+    end
+  end
+end
+
 -- Everything assigned and not kept or turned down yet, in this window's location list, each at its action.
 function M.list()
   local win = api.nvim_get_current_win()
@@ -477,6 +505,11 @@ function M.list()
     end
     if #listed == 0 then
       return vim.notify("Nothing is assigned")
+    end
+    for _, buf in ipairs(api.nvim_list_bufs()) do -- so the marks say what the list does
+      if vim.bo[buf].filetype == "actions" or api.nvim_buf_get_name(buf):match("/%.clearhead/charters/[^/]+%.md$") then
+        pick_up(buf, listed)
+      end
     end
     if not api.nvim_win_is_valid(win) then
       return
@@ -541,21 +574,7 @@ local function restore(buf)
   end
   assign.run({ "list" }, nil, function(result)
     local ok, listed = pcall(vim.json.decode, result.stdout)
-    for _, one in ipairs(ok and api.nvim_buf_is_loaded(buf) and listed or {}) do
-      local row = assign.row(buf, one.action)
-      local known = vim.iter(asks):any(function(ask)
-        return ask.action == one.action
-      end)
-      if row and not known then
-        local root, file = project_of(buf)
-        local ask = { verb = "assign", id = one.id, action = one.action, repo = one.repo, state = "asking" }
-        ask.root, ask.file, ask.question = root, file, assign.name(buf, row)
-        table.insert(asks, ask)
-        mark_action(ask, buf)
-        reveal(ask)
-        wait_for(ask)
-      end
-    end
+    pick_up(buf, ok and listed or {})
   end)
 end
 

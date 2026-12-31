@@ -850,6 +850,39 @@ test("an assignment from before Neovim started is picked up when its file opens"
   assert(vim.list_contains(fn.readfile(root .. "/assign.log"), "wait id7"))
   ask.revert()
   assert(logged("drop id7"))
+  assert(vim.wait(5000, function()
+    return mark_at(2) == nil
+  end, 10))
+end)
+
+test("an action assigned again elsewhere shows the new agent, not how the old one ended", function()
+  for _, notice_by in ipairs({ "listing", "reopening" }) do
+    assigned(vim.json.encode({ state = "failed", note = "it was stopped" }))
+    ask.assign()
+    until_mark("✗ assign failed")
+    put("assign.reply", { ready })
+    put("assign.list", {
+      vim.json.encode({
+        { id = "id8", action = "urn:uuid:" .. uuid, workspace = root, repo = root .. "/code", state = "ready" },
+      }),
+    })
+    if notice_by == "listing" then
+      ask.list()
+      assert(vim.wait(5000, function()
+        return vim.bo.buftype == "quickfix"
+      end, 10))
+      vim.cmd.lclose()
+    else
+      vim.cmd.edit()
+    end
+    until_mark("● 1 commit")
+    local log = fn.readfile(root .. "/assign.log")
+    assert(vim.list_contains(log, "wait id8") and not vim.list_contains(log, "drop id1"), table.concat(log, ", "))
+    ask.revert()
+    assert(vim.wait(5000, function()
+      return mark_at(2) == nil
+    end, 10))
+  end
 end)
 
 test("ask-about uses the subscription login, never an API key", function()
