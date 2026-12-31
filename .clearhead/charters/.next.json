@@ -1,5 +1,5 @@
 {
-  "$schema": "https://clearhead.dev/schemas/v0.10.0/charter_metadata.schema.json",
+  "$schema": "https://clearhead.dev/schemas/v0.16.0/charter_metadata.schema.json",
   "charter": {
     "id": "01a0d1c7-a598-7046-8306-caf5345b3914"
   },
@@ -41,6 +41,20 @@
         "at": "2026-12-05T21:07:59Z",
         "by": "agent:claude",
         "text": "Done 2026-12-05: the binary is a chezmoi external (65a9a59, rex 1.0.1 checksum from the release list; devbox now managed too, identical file). On the desktop: chezmoi apply, rex server install (rex.socket enabled and listening, linger on), rex skill setup (Claude Code skill and hook current; OpenCode and Pi skill current; Codex not installed there)."
+      }
+    ],
+    "01a2a1d2-6cbe-71c9-b988-0563abfc3c43": [
+      {
+        "at": "2026-12-31T03:54:31Z",
+        "by": "agent:claude",
+        "text": "Darrion, 2026-12-31: likes Ask and wants to follow up on it. They pasted an Ask's places into Claude and it was a great implementation prompt. Wants Edit and Assign both working: mostly they assign actions to agents, and use Edit when working in the code themselves. Facilitator, same day, headless trial in a scratch repo: edit, take back and ask all worked (3 to 7 s); an edit asking for a project-wide rename came back as failed. Open with Darrion: whether assigning an Ask's places creates an action first (=assign-first-slice)."
+      }
+    ],
+    "01a2a1d2-6cc8-7266-af5c-9d9a2731cbd3": [
+      {
+        "at": "2026-12-28T07:15:38Z",
+        "by": "agent:claude",
+        "text": "Darrion, 2026-12-28: wants to assign the ClearHead action under the cursor. It goes to an agent session with the project as context, not a separate steward role. Recorded in two-cursors.md."
       }
     ]
   }
