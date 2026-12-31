@@ -1,4 +1,4 @@
-*ask.txt*  Ask and Edit: hand small things to a model without leaving your place
+*ask.txt*  Ask, Edit and Assign: hand things to an agent without leaving your place
 
 ==============================================================================
 ASK                                                                      *ask*
@@ -25,16 +25,36 @@ It changes only this file, and saves it if you had nothing unsaved. One edit
 at a time per file. If you change the same lines first, yours win.
 
 ==============================================================================
+ASSIGN                                                            *ask-assign*
+
+ 1. Save, put the cursor on a ClearHead action, and hand it over:  |<leader>d|
+    The action is the whole brief, so there is nothing to type. If the project
+    holds other repositories, you pick one: an assignment changes one of them.
+ 2. Keep working, or quit. It goes on without Neovim, and the mark comes back
+    when you open the file. |<leader>f| on the mark watches the agent live.
+ 3. Read the commit:    |<leader>f|
+ 4. Keep it:            |<leader>F|, while reading it. It becomes one commit on
+                        your branch, not pushed, and the action is completed.
+    Or turn it down:    |<leader>x|. The action goes back to not started.
+
+The agent starts from your files as they are on disk, uncommitted ones too, but
+never touches them. Keeping its commit is all or nothing: your own uncommitted
+and staged work stays, and if the two don't fit, nothing changes and it says
+why. One at a time per repository. From a shell: assign (no arguments).
+
+==============================================================================
 KEYS                                                                *ask-keys*
 
 <leader>k{motion}   Ask about these lines (also a selection)       *<leader>k*
 <leader>K           Ask about this line                            *<leader>K*
 <leader>r{motion}   Edit these lines (also a selection)            *<leader>r*
 <leader>R           Edit at this line                              *<leader>R*
+<leader>d           Assign the action here to an agent             *<leader>d*
 <leader>f           Follow the answer here or the next unread; again  *<leader>f*
                     to come back
-<leader>x           Take back the edit here                        *<leader>x*
-<leader>F           Finish: drop this mark, or stop one still running  *<leader>F*
+<leader>x           Take back the edit, or turn down the commit    *<leader>x*
+<leader>F           Finish: keep it and drop the mark, or stop one    *<leader>F*
+                    still running
 
 An empty question asks "What is going on here, and why?"
 

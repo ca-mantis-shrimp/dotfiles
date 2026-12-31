@@ -5,6 +5,8 @@ local here = vim.fs.dirname(vim.fs.dirname(vim.fs.abspath(debug.getinfo(1, "S").
 local plugin = here .. "/dot_config/nvim/lua/exact_plugins/ask/"
 package.preload["plugins.ask.trail"] = loadfile(plugin .. "trail.lua")
 package.preload["plugins.ask.edit"] = loadfile(plugin .. "edit.lua")
+package.preload["plugins.ask.assign"] = loadfile(plugin .. "assign.lua")
+package.preload["plugins.ask.commit"] = loadfile(plugin .. "commit.lua")
 package.preload["plugins.ask"] = loadfile(plugin .. "init.lua")
 vim.g.mapleader = " "
 vim.o.swapfile = false
@@ -327,6 +329,168 @@ test("an edit that doesn't fit in one file says so and changes nothing", functio
   editing(five, {}, { note = "b.txt has to change too" })()
   ask.follow()
   assert(notices[#notices]:match("b.txt has to change too") and buffer() == table.concat(five, "|"))
+end)
+
+-- Assign, with a stand-in for ~/.local/bin/assign that keeps its state in files. The real one: assign-test.sh.
+local assigning = require("plugins.ask.assign")
+local uuid = "01a2a1d2-6cbe-71c9-b988-0563abfc3c43"
+package.preload["clearhead.actions"] = function()
+  return {
+    id_under_cursor = function()
+      local id = api.nvim_get_current_line():match("#([%x-]+)")
+      return id and "urn:uuid:" .. id
+    end,
+  }
+end
+put("bin/assign", {
+  "#!/bin/sh",
+  'cd "$(dirname "$0")/.." && echo "$*" >>assign.log',
+  "case $1 in",
+  "list) cat assign.list ;;",
+  "start) sed -i 's/^\\[ \\]/[-]/' x.actions; echo id1 ;;",
+  'wait) while [ ! -s "assign.reply" ]; do sleep 0.02; done; cat assign.reply ;;',
+  "accept) cat assign.refusal >&2; [ ! -s assign.refusal ] ;;",
+  "esac",
+})
+fn.setfperm(root .. "/bin/assign", "rwx------")
+assigning.command = { root .. "/bin/assign" }
+local git = vim
+  .system(
+    {
+      "sh",
+      "-c",
+      [[
+  mkdir code && cd code && git init -q . && echo one >f && git add f &&
+  git -c user.name=t -c user.email=t@t commit -qm first && echo two >f &&
+  git -c user.name=t -c user.email=t@t commit -qam 'feat: two' && git rev-parse HEAD]],
+    },
+    { cwd = root, text = true }
+  )
+  :wait()
+local made = vim.trim(git.stdout)
+local ready = vim.json.encode({ state = "ready", commit = made, subject = "feat: two" })
+
+put(".gitmodules", { '[submodule "code"]', "  path = code" })
+local select = vim.ui.select
+local function assigned(reply, listed)
+  vim.ui.select = function(items, opts, choose)
+    if opts.prompt:match("^Assign") then
+      return choose(items[1])
+    end
+    return select(items, opts, choose)
+  end
+  vim.cmd("silent! %bwipeout!")
+  put("x.actions", { "[ ] Something else #01a2a1d2-0000-7000-8000-000000000000", "[ ] Do it =do-it !2 #" .. uuid })
+  put("assign.list", { listed or "[]" })
+  put("assign.log", {})
+  put("assign.refusal", {})
+  put("assign.reply", { reply })
+  if reply == "" then
+    fn.writefile({}, root .. "/assign.reply")
+  end
+  vim.cmd.edit(root .. "/x.actions")
+  vim.bo.filetype = "actions"
+  vim.bo.autoread = true
+  api.nvim_win_set_cursor(0, { 2, 0 })
+end
+local function until_mark(want)
+  local ok = vim.wait(5000, function()
+    return mark_at(2) == want
+  end, 10)
+  assert(ok, ("wanted %s, got %s"):format(want, tostring(mark_at(2))))
+end
+local function logged(want)
+  return vim.wait(5000, function()
+    return vim.list_contains(fn.readfile(root .. "/assign.log"), want)
+  end, 10)
+end
+local choice = 1
+fn.confirm = function()
+  return choice
+end
+
+test("an assigned action keeps its mark while its file is rewritten, and ends in a commit to read", function()
+  assigned("")
+  ask.assign()
+  until_mark("… working")
+  assert(logged("start urn:uuid:" .. uuid .. " " .. root .. "/code"), "started")
+  assert(
+    vim.wait(5000, function()
+      return api.nvim_get_current_line():match("^%[%-%]") ~= nil
+    end, 10),
+    "the action shows as in progress"
+  )
+  until_mark("… working")
+  put("assign.reply", { ready })
+  until_mark("● 1 commit")
+  ask.dismiss()
+  assert(notices[#notices]:match("Read it first"), "a commit isn't kept unread")
+  ask.follow()
+  local text = buffer()
+  assert(#api.nvim_list_tabpages() == 2 and text:match("^feat: two") and text:match("%+two"), text)
+  ask.follow()
+  assert(#api.nvim_list_tabpages() == 1 and mark_at(2) == "○ 1 commit")
+end)
+
+test("keeping a commit accepts it, and a refusal leaves it to try again", function()
+  ask.follow()
+  put("assign.refusal", { "you changed the same lines since" })
+  ask.dismiss()
+  assert(vim.wait(5000, function()
+    return notices[#notices]:match("same lines since") ~= nil
+  end, 10))
+  assert(#api.nvim_list_tabpages() == 2, "still reading it")
+  put("assign.refusal", {})
+  fn.writefile({}, root .. "/assign.refusal")
+  ask.dismiss()
+  assert(vim.wait(5000, function()
+    return notices[#notices]:match("feat: two") ~= nil
+  end, 10))
+  assert(#api.nvim_list_tabpages() == 1 and mark_at(2) == nil)
+end)
+
+test("a file you have unsaved work in is never changed underneath you", function()
+  assigned(ready)
+  ask.assign()
+  until_mark("● 1 commit")
+  vim.cmd("silent badd " .. root .. "/code/f")
+  local buf = fn.bufnr(root .. "/code/f")
+  fn.bufload(buf)
+  api.nvim_buf_set_lines(buf, 0, -1, false, { "mine" })
+  assert(vim.deep_equal(assigning.unsaved(root .. "/code", made), { "f" }))
+  vim.bo[buf].modified = false
+  assert(#assigning.unsaved(root .. "/code", made) == 0)
+end)
+
+test("turning a commit down asks first", function()
+  choice = 2
+  ask.revert()
+  assert(mark_at(2) == "● 1 commit" and not vim.list_contains(fn.readfile(root .. "/assign.log"), "drop id1"))
+  choice = 1
+  ask.revert()
+  assert(logged("drop id1"))
+  assert(vim.wait(5000, function()
+    return mark_at(2) == nil
+  end, 10))
+end)
+
+test("a failed assignment says why, and lets go", function()
+  assigned(vim.json.encode({ state = "failed", note = "it needs another repository" }))
+  ask.assign()
+  until_mark("✗ assign failed")
+  ask.follow()
+  assert(notices[#notices]:match("another repository") and logged("drop id1"))
+  assert(vim.wait(5000, function()
+    return mark_at(2) == nil
+  end, 10))
+end)
+
+test("an assignment from before Neovim started is picked up when its file opens", function()
+  assigned(ready, vim.json.encode({ { id = "id7", action = "urn:uuid:" .. uuid, repo = root .. "/code" } }))
+  until_mark("● 1 commit")
+  assert(vim.list_contains(fn.readfile(root .. "/assign.log"), "wait id7"))
+  ask.revert()
+  assert(logged("drop id7"))
 end)
 
 test("ask-about uses the subscription login, never an API key", function()

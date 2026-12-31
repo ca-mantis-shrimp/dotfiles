@@ -2,6 +2,7 @@
 -- Ask answers with places to look: a mark waits where you asked, and nothing opens until you follow it (trail.lua).
 -- Edit changes this one file directly, as one undo step, and marks what it changed (edit.lua). One at a time per file,
 -- in as many files as you like; the statusline counts what is running and what is ready.
+-- Assign hands the action under the cursor to an agent, which brings back one commit to read (assign.lua, commit.lua).
 --
 -- Keys and workflow: :help ask (doc/ask.txt)
 --
@@ -9,6 +10,8 @@
 -- Design: ~/Products/assistant/discussions/two-cursors.md
 local trail = require("plugins.ask.trail")
 local edit = require("plugins.ask.edit")
+local assign = require("plugins.ask.assign")
+local commit = require("plugins.ask.commit")
 local api = vim.api
 local ns = api.nvim_create_namespace("ask")
 local M = { command = { "ask-about", "claude" }, timeout = 5 * 60 * 1000 }
@@ -71,6 +74,9 @@ local function project_of(buf)
 end
 
 local function count(ask)
+  if ask.commit then
+    return "1 commit"
+  end
   local n = #(ask.changes or ask.stops)
   return ("%d %s%s"):format(n, ask.changes and "change" or "place", n == 1 and "" or "s")
 end
@@ -192,10 +198,68 @@ local function under_cursor()
   return best
 end
 
+-- What you are reading in a tab of its own, if you are.
+local function reading()
+  return (trail.is_here() or commit.is_here()) and following or nil
+end
+
+local function reload()
+  vim.cmd("silent! checktime")
+end
+
+-- Tell ~/.local/bin/assign what you decided, and drop the mark once it is done.
+local function settle(ask, decision)
+  ask.settling = true
+  assign.run({ decision, ask.id }, ask.root, function(result)
+    ask.settling = nil
+    if result.code ~= 0 then
+      return vim.notify(("Couldn't %s it: %s"):format(decision, vim.trim(result.stderr)), vim.log.levels.WARN)
+    end
+    if ask == following then
+      commit.close()
+    end
+    ask.settled = true
+    M.dismiss(ask)
+    reload()
+    local warning = vim.trim(result.stderr or "")
+    if decision == "accept" then
+      vim.notify(
+        ("In %s: %s"):format(vim.fs.basename(ask.repo), ask.subject) .. (warning ~= "" and "\n" .. warning or "")
+      )
+    end
+  end)
+end
+
+local function turn_down(ask)
+  local question = ask.state == "asking" and "Stop the agent and lose its work?" or "Turn this commit down and lose it?"
+  if not ask.settling and (ask.state == "failed" or vim.fn.confirm(question, "&Yes\n&No", 2) == 1) then
+    settle(ask, "drop")
+  end
+end
+
+local function accept(ask)
+  if ask ~= following or not commit.is_here() then
+    return vim.notify("Read it first: <leader>f")
+  end
+  local unsaved = assign.unsaved(ask.repo, ask.commit)
+  if vim.bo[ask.buf].modified then
+    table.insert(unsaved, ask.file)
+  end
+  if #unsaved > 0 then
+    return vim.notify("Save these first: " .. table.concat(unsaved, ", "), vim.log.levels.WARN)
+  end
+  if not ask.settling then
+    settle(ask, "accept")
+  end
+end
+
 function M.dismiss(ask)
-  ask = ask or (trail.is_here() and following) or under_cursor()
+  ask = ask or reading() or under_cursor()
   if not ask then
     return vim.notify("Nothing marked here")
+  end
+  if ask.verb == "assign" and ask.id and not ask.settled then
+    return (ask.commit and accept or turn_down)(ask)
   end
   if ask.job then
     ask.job:kill("sigterm")
@@ -213,7 +277,10 @@ function M.dismiss(ask)
 end
 
 function M.revert()
-  local ask = trail.is_here() and following or under_cursor()
+  local ask = reading() or under_cursor()
+  if ask and ask.commit then
+    return turn_down(ask)
+  end
   if not ask or not ask.changes then
     return vim.notify("No edit here")
   end
@@ -239,7 +306,12 @@ local function visit(ask)
     end
   end
   local first = rows(ask)
-  if trail.open(ask.root, ask.question, first and { bufnr = ask.buf, lnum = first + 1 }, ask.stops) then
+  if ask.commit then
+    if not commit.open(ask.repo, ask.commit) then
+      return
+    end
+    following = ask
+  elseif trail.open(ask.root, ask.question, first and { bufnr = ask.buf, lnum = first + 1 }, ask.stops) then
     following = ask
   end
   ask.state = "seen"
@@ -250,7 +322,13 @@ function M.follow()
   if trail.is_here() then
     return trail.close()
   end
+  if commit.is_here() then
+    return commit.close()
+  end
   local here = under_cursor()
+  if here and here.id and here.state == "asking" then
+    return assign.watch(here.id)
+  end
   if here and here.state ~= "asking" then
     return visit(here)
   end
@@ -277,6 +355,101 @@ function M.follow()
     return ask.state == "asking"
   end, asks)
   vim.notify(asking > 0 and ("Still looking into %d"):format(asking) or "No answers waiting")
+end
+
+local function mark_action(ask, buf)
+  local row = assign.row(buf, ask.action)
+  if not row then
+    return
+  end
+  if ask.buf ~= buf then
+    ask.mark = nil
+  end
+  ask.buf = buf
+  ask.mark = api.nvim_buf_set_extmark(buf, ns, row, 0, { id = ask.mark, end_row = row })
+  local shown = {
+    asking = "… working",
+    ready = "● 1 commit",
+    failed = "✗ assign failed",
+    seen = "○ 1 commit",
+  }
+  label(ask, shown[ask.state], ask.state == "seen" and "AskSeen" or ask.state == "failed" and "DiagnosticWarn" or nil)
+end
+
+local function wait_for(ask)
+  assign.run({ "wait", ask.id }, ask.root, function(result)
+    if not vim.list_contains(asks, ask) then
+      return
+    end
+    local ok, reply = pcall(vim.json.decode, result.stdout)
+    if ok and reply.state == "ready" then
+      ask.commit, ask.subject = reply.commit, reply.subject
+      return finish(ask)
+    end
+    finish(ask, ok and reply.note or vim.trim(result.stderr))
+  end)
+end
+
+-- Hand the action under the cursor to an agent.
+function M.assign()
+  local buf = api.nvim_get_current_buf()
+  local action = vim.bo[buf].filetype == "actions" and require("clearhead.actions").id_under_cursor()
+  if not action then
+    return vim.notify("Assign needs an action under the cursor")
+  end
+  if vim.bo[buf].modified then
+    return vim.notify("Save the actions first: the agent reads them from disk", vim.log.levels.WARN)
+  end
+  local known = vim.iter(asks):find(function(ask)
+    return ask.action == action
+  end)
+  if known then
+    return vim.notify("That action is already assigned")
+  end
+  local root, file = project_of(buf)
+  assign.choose_repo(root, function(repo)
+    local ask = { verb = "assign", action = action, root = root, file = file, repo = repo, state = "asking" }
+    ask.question = assign.name(buf, assign.row(buf, action) or 0)
+    table.insert(asks, ask)
+    mark_action(ask, buf)
+    assign.run({ "start", action, repo }, root, function(result)
+      if result.code ~= 0 then
+        return finish(ask, vim.trim(result.stderr))
+      end
+      ask.id = vim.trim(result.stdout)
+      if not vim.list_contains(asks, ask) then -- you dropped it before it had an id
+        return assign.run({ "drop", ask.id }, root, reload)
+      end
+      reload() -- its action is in progress now
+      wait_for(ask)
+    end)
+  end)
+end
+
+-- Opening or reloading an actions file: put the marks back, and pick up what was assigned before Neovim started.
+local function restore(buf)
+  for _, ask in ipairs(asks) do
+    if ask.verb == "assign" then
+      mark_action(ask, buf)
+    end
+  end
+  assign.run({ "list" }, nil, function(result)
+    local ok, listed = pcall(vim.json.decode, result.stdout)
+    for _, one in ipairs(ok and api.nvim_buf_is_loaded(buf) and listed or {}) do
+      local row = assign.row(buf, one.action)
+      local known = vim.iter(asks):any(function(ask)
+        return ask.action == one.action
+      end)
+      if row and not known then
+        local root, file = project_of(buf)
+        local ask = { verb = "assign", id = one.id, action = one.action, repo = one.repo, state = "asking" }
+        ask.root, ask.file, ask.question = root, file, assign.name(buf, row)
+        table.insert(asks, ask)
+        mark_action(ask, buf)
+        wait_for(ask)
+      end
+    end
+  end)
 end
 
 -- Each verb is an operator: a key and a motion, the same key on a selection, and the capital for this line.
@@ -316,10 +489,19 @@ api.nvim_create_autocmd("BufWritePost", {
     end
   end,
 })
-vim.keymap.set("n", "<leader>f", M.follow, { desc = "[f]ollow an answer or edit, or come back" })
-vim.keymap.set("n", "<leader>x", M.revert, { desc = "Take back this edit" })
+api.nvim_create_autocmd("BufReadPost", {
+  desc = "Show which actions are assigned",
+  group = group,
+  pattern = "*.actions",
+  callback = function(event)
+    restore(event.buf)
+  end,
+})
+vim.keymap.set("n", "<leader>d", M.assign, { desc = "[d]elegate this action to an agent" })
+vim.keymap.set("n", "<leader>f", M.follow, { desc = "[f]ollow an answer, edit or commit, or come back" })
+vim.keymap.set("n", "<leader>x", M.revert, { desc = "Take back this edit, or turn down this commit" })
 vim.keymap.set("n", "<leader>F", function()
   M.dismiss()
-end, { desc = "Drop this mark" })
+end, { desc = "Finish: keep it and drop this mark" })
 
 return M

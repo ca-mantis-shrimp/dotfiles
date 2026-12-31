@@ -135,6 +135,7 @@ dot_local/
 !.local/bin
 .local/bin/*
 !.local/bin/ask-about
+!.local/bin/assign
 !.local/bin/chezmoi-diff
 !.local/bin/chezmoi-pager
 !.local/bin/copilot-language-server

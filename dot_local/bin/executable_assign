@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# Assign a ClearHead action to an agent, and get one commit back to review.
+#
+#   assign start <action> <repo>   hand it over; prints an id. Run it in the action's workspace.
+#   assign wait <id>               block until there is something to read; prints JSON:
+#                                  {"state": "ready", "commit": "...", "subject": "..."} or {"state": "failed", "note": "..."}
+#   assign watch <id>              follow the agent live
+#   assign accept <id>             put the change on your branch as one commit, and complete the action
+#   assign drop <id>               stop it if it runs, and forget it
+#   assign list                    everything not accepted or dropped yet, as JSON
+#
+# The agent starts from your files as they are on disk, uncommitted work included, and works in an agent-sandbox
+# workspace, never in your checkout. Accepting is all or nothing: uncommitted and staged work stays as it was, and if
+# the change doesn't fit what you have now, nothing is touched. One repository per assignment, one at a time in each.
+# Design: ~/Products/assistant/discussions/two-cursors.md
+set -euo pipefail
+state=${ASSIGN_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/assign}
+brief=${ASSIGN_BRIEF:-$HOME/Products/meta-analysis/workflows/wf-brief}
+
+fail() { echo "$*" >&2; exit 1; }
+load() { # <id>: its folder, and what start wrote down
+  dir=$state/${1:?which assignment?}
+  [ -f "$dir/meta.json" ] || fail "no assignment $1"
+  { read -r action; read -r workspace; read -r repo; read -r base; read -r run; } \
+    < <(jq -r '.action, .workspace, .repo, .base, .run' "$dir/meta.json")
+  ref=refs/assign/$1
+}
+
+# The files as they are on disk, new ones included and ignored ones not, as a tree. Your index is only read.
+files_now() {
+  local index
+  index=$(mktemp)
+  cp "$(git -C "$repo" rev-parse --path-format=absolute --git-path index)" "$index" 2>/dev/null || rm -f "$index"
+  GIT_INDEX_FILE=$index git -C "$repo" add -A
+  GIT_INDEX_FILE=$index git -C "$repo" write-tree
+  rm -f "$index"
+}
+
+start() {
+  local head tree id work prompt
+  action=${1:?which action?} workspace=$PWD
+  repo=$(git -C "${2:?which repository?}" rev-parse --show-toplevel)
+  head=$(git -C "$repo" rev-parse --verify -q HEAD) || fail "$repo has no commits yet"
+  [ ! -f "$repo/.gitmodules" ] || fail "$(basename "$repo") holds other repositories: assign to one of them"
+  for meta in "$state"/*/meta.json; do
+    [ ! -f "$meta" ] || [ "$(jq -r .repo "$meta")" != "$repo" ] ||
+      fail "$(basename "$repo") already has an assignment: accept or drop it first"
+  done
+  brief=$("$brief" "$action") || fail "that action has no brief"
+  tree=$(files_now)
+  base=$head
+  [ "$tree" = "$(git -C "$repo" rev-parse "$head^{tree}")" ] ||
+    base=$(git -C "$repo" commit-tree "$tree" -p "$head" -m "Files as they were when this was assigned")
+
+  id=$(date +%Y%m%d-%H%M%S)
+  dir=$state/$id
+  mkdir -p "$state"
+  mkdir "$dir"
+  # The sandbox clones a repository at its HEAD and names its tools after the folder.
+  work=$dir/$(basename "$repo")
+  trap 'git -C "$repo" worktree remove --force "$work" 2>/dev/null; rm -rf "$dir"' EXIT
+  git -C "$repo" worktree add -q --detach --no-checkout "$work" "$base"
+  prompt=$dir/prompt.md
+  cat >"$prompt" <<END
+Run kind: work. Do exactly this action and no other, in this repository, and keep the closing report short.
+
+Someone reads the result as one commit without having watched you, so finish with a single commit whose message says what
+changes for a user, what you checked and what you didn't. Leave .clearhead/ alone. If the action turns out bigger than it
+looks, needs another repository, or can't be done without guessing, commit nothing and say why in the closing report.
+
+Brief:
+$brief
+END
+  run=$(cd "$work" && agent-run --label "$action" --prompt "$prompt" 2>"$dir/start.log") ||
+    fail "the agent didn't start: $(tail -n 2 "$dir/start.log")"
+  jq -n --arg id "$id" --arg action "$action" --arg workspace "$workspace" --arg repo "$repo" --arg base "$base" \
+    --arg run "$run" '$ARGS.named' >"$dir/meta.json"
+  trap - EXIT
+  clearhead update action "$action" --state in-progress >/dev/null || echo "couldn't mark the action in progress" >&2
+  echo "$id"
+}
+
+# Whatever the agent committed becomes one commit on the files it started from.
+collect() {
+  local branch=agent/${run%/*} work session note message commit
+  work=$dir/$(basename "$repo")
+  agent-result "$run" --wait >"$dir/result.json" || true
+  session=$(jq -r 'if .state == "finished" and .ok then "ok" else .outcome // .state // "unknown" end' "$dir/result.json")
+  note=$(jq -r '.closing // ""' "$dir/result.json")
+  (cd "$work" && agent-harvest "${run%/*}") >"$dir/harvest.log" 2>&1 || session="harvest failed"
+  if [ "$session" = ok ] && git -C "$repo" rev-parse -q --verify "refs/heads/$branch" >/dev/null &&
+    ! git -C "$repo" diff --quiet "$base" "$branch"; then
+    message=$(git -C "$repo" log --reverse --format=%B "$base..$branch" |
+      git interpret-trailers --if-exists doNothing --trailer "Intent: $action")
+    commit=$(git -C "$repo" commit-tree "$branch^{tree}" -p "$base" -m "$message")
+    git -C "$repo" update-ref "$ref" "$commit"
+    jq -n --arg commit "$commit" --arg subject "$(git -C "$repo" show -s --format=%s "$commit")" \
+      '{state: "ready"} + $ARGS.named' >"$dir/done.tmp"
+  else
+    [ "$session" = ok ] || note="the session ended with: $session. $note"
+    jq -n --arg note "${note:-it finished without changing anything}" '{state: "failed"} + $ARGS.named' >"$dir/done.tmp"
+  fi
+  mv "$dir/done.tmp" "$dir/done.json"
+}
+
+wait_for() {
+  load "$1"
+  exec 9>"$dir/lock"
+  flock 9 # two editors may wait for the same one
+  [ -f "$dir/done.json" ] || collect
+  jq -c . "$dir/done.json"
+}
+
+# The change from the files the agent had to its commit, made on <tree> instead. Prints the new tree.
+onto() { # <tree> <what it is, for the refusal>
+  local out
+  if out=$(git -C "$repo" merge-tree --write-tree --name-only --no-messages --merge-base="$base" "$1" "$commit"); then
+    echo "$out"
+  else
+    fail "$2: $(tail -n +2 <<<"$out" | paste -sd ' '). Nothing was changed"
+  fi
+}
+patch() { git -C "$repo" diff --binary --full-index --no-renames --no-ext-diff --no-textconv --no-color "$1" "$2"; }
+put() { git -C "$repo" apply --allow-empty --whitespace=nowarn "$@"; }
+
+accept() {
+  local head index files new_head new_index new_files landed
+  load "$1"
+  commit=$(git -C "$repo" rev-parse -q --verify "$ref") || fail "there is no commit to accept"
+  head=$(git -C "$repo" rev-parse HEAD)
+  index=$(git -C "$repo" write-tree 2>/dev/null) || fail "git can't read what is staged: finish a merge, or wait for git"
+  files=$(files_now)
+  # Three versions can differ: what is committed, what is staged and what is on disk. It has to fit all of them.
+  new_files=$(onto "$files" "you changed the same lines since")
+  new_head=$(onto "$head^{tree}" "it builds on work you haven't committed yet, so commit that first")
+  new_index=$(onto "$index" "it doesn't fit what you have staged")
+  landed=$(git -C "$repo" show -s --format=%B "$commit" | git -C "$repo" commit-tree "$new_head" -p "$head")
+  patch "$files" "$new_files" >"$dir/files.patch"
+  patch "$index" "$new_index" >"$dir/index.patch"
+  put --check --cached "$dir/index.patch" || fail "it doesn't fit what you have staged. Nothing was changed"
+  put "$dir/files.patch" || fail "a file is in the way. Nothing was changed" # checks everything before it writes
+  if ! put --cached "$dir/index.patch" || ! git -C "$repo" update-ref -m "assign: $action" HEAD "$landed" "$head"; then
+    put -R "$dir/files.patch"
+    git -C "$repo" read-tree "$index" || true # when the index was locked, it never changed
+    fail "the repository changed at the same moment. Nothing was changed, try again"
+  fi
+  forget
+  (cd "$workspace" && clearhead complete action "$action" >/dev/null) ||
+    echo "the change is in, but the action couldn't be completed" >&2
+  echo "$landed"
+}
+
+forget() {
+  git -C "$repo" worktree remove --force "$dir/$(basename "$repo")" 2>/dev/null || true
+  git -C "$repo" worktree prune
+  git -C "$repo" update-ref -d "$ref"
+  git -C "$repo" update-ref -d "refs/heads/agent/${run%/*}"
+  rm -rf "$dir"
+}
+
+drop() {
+  load "$1"
+  [ -f "$dir/done.json" ] || agent-stop "$run" >&2 || true
+  forget
+  (cd "$workspace" && clearhead update action "$action" --state not-started >/dev/null) ||
+    echo "couldn't put the action back to not started" >&2
+}
+
+list() {
+  for meta in "$state"/*/meta.json; do
+    [ ! -f "$meta" ] || cat "$meta"
+  done | jq -cs .
+}
+
+case ${1-} in
+start) start "${@:2}" ;;
+wait) wait_for "${2-}" ;;
+watch) load "${2-}" && exec agent-follow "${run%/*}" ;;
+accept) accept "${2-}" ;;
+drop) drop "${2-}" ;;
+list) list ;;
+*) sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p}' "$0" >&2; exit 2 ;;
+esac

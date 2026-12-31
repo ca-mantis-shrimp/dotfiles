@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# Tests for ~/.local/bin/assign: what accepting does to work you haven't committed. Run: .tests/assign-test.sh
+# Real git, in throwaway repositories. The sandbox and ClearHead are stubs, so no model runs.
+set -uo pipefail
+assign=$(cd "$(dirname "$0")/.." && pwd)/dot_local/bin/executable_assign
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export GIT_CONFIG_GLOBAL=$tmp/gitconfig GIT_CONFIG_NOSYSTEM=1 ASSIGN_STATE=$tmp/state ASSIGN_BRIEF=$tmp/bin/brief
+export AGENT_DO=$tmp/do STUB=$tmp LOG=$tmp/log PATH=$tmp/bin:$PATH
+git config --global user.name Someone
+git config --global user.email someone@example.com
+git config --global init.defaultBranch main
+mkdir "$tmp/bin"
+stub() { { echo '#!/usr/bin/env bash'; cat; } >"$tmp/bin/$1"; chmod +x "$tmp/bin/$1"; }
+stub brief <<<'echo "the brief of $1"'
+stub clearhead <<<'echo "clearhead $*" >>"$LOG"'
+stub agent-stop <<<'echo "agent-stop $*" >>"$LOG"'
+# The fields of a real session record (agent-sandbox, 2026-12-31): a good one is "finished" with "ok": true.
+stub agent-result <<'END'
+jq -n --arg state "$(cat "$STUB/session")" \
+  '{n: 1, state: $state, ok: ($state == "finished"), closing: "my report"} +
+    if $state == "finished" then {outcome: $state, exit: 0} else {outcome: "failed:exit:1", exit: 1} end'
+END
+stub agent-harvest <<<'git fetch -q "$STUB/clone" "+agent/ws:agent/ws" 2>/dev/null; true'
+# Works in a clone of HEAD, like the sandbox, by sourcing $AGENT_DO there.
+stub agent-run <<'END'
+set -e
+git clone -q "$PWD" "$STUB/clone"
+cd "$STUB/clone"
+git switch -q -c agent/ws
+. "$AGENT_DO"
+echo ws/1
+END
+
+failures=0 name=
+check() { # <what> <expected> <actual>
+  [ "$2" = "$3" ] && return
+  failures=$((failures + 1))
+  printf 'FAIL %s: %s\n  expected: %q\n  actual:   %q\n' "$name" "$1" "$2" "$3"
+}
+new_repo() { # <name of the case>: ten numbered lines, one other file, one ignored pattern
+  name=$1
+  rm -rf "$tmp/repo" "$tmp/clone" "$tmp/state"
+  : >"$LOG"
+  echo finished >"$tmp/session"
+  git init -q "$tmp/repo"
+  cd "$tmp/repo" || exit 1
+  seq 10 >lines
+  echo other >other
+  echo '*.ignored' >.gitignore
+  git add -A
+  git commit -qm first
+}
+commit_all='git add -A; git commit -qm "feat: the change"'
+assigned() { # <what the agent does>: start, and wait for it
+  printf '%s\n' "$1" >"$AGENT_DO"
+  id=$("$assign" start urn:uuid:1 .) && reply=$("$assign" wait "$id")
+}
+now() { git rev-parse HEAD; git status --porcelain; git diff; git diff --cached; cat lines other ./*new* 2>/dev/null; true; }
+refused() { # <words in the reason>
+  local before out
+  before=$(now)
+  if out=$("$assign" accept "$id" 2>&1); then check "was refused" yes no; fi
+  case $out in *"$1"*) ;; *) check reason "$1" "$out" ;; esac
+  check "nothing was touched" "$before" "$(now)"
+  check "it can still be accepted later" ready "$("$assign" wait "$id" | jq -r .state)"
+}
+
+new_repo "a clean checkout"
+assigned "sed -i s/^2$/two/ lines; $commit_all"
+check state ready "$(jq -r .state <<<"$reply")"
+check "your checkout waits untouched" "" "$(git status --porcelain)"
+check "the line is unchanged until accepted" 2 "$(sed -n 2p lines)"
+"$assign" accept "$id" >/dev/null
+check "the file" two "$(sed -n 2p lines)"
+check "one commit on the branch" "feat: the change/first" "$(git log --format=%s | paste -sd /)"
+check "it names the action" "Intent: urn:uuid:1" "$(git log -1 --format='%(trailers:only,unfold)' | head -n 1)"
+check "nothing left over" "" "$(git status --porcelain)$(git worktree list | tail -n +2)$(git for-each-ref refs/assign refs/heads/agent)$(ls "$ASSIGN_STATE")"
+check "the action" "clearhead update action urn:uuid:1 --state in-progress/clearhead complete action urn:uuid:1" "$(paste -sd / "$LOG")"
+
+new_repo "uncommitted, staged and new files of yours stay as they were"
+echo mine >my-new
+sed -i 's/^9$/nine/' lines
+echo staged >>other
+git add other
+assigned "sed -i s/^2$/two/ lines; $commit_all"
+sed -i 's/^10$/ten/' lines # while it works
+"$assign" accept "$id" >/dev/null
+check status " M lines/M  other/?? my-new" "$(git status --porcelain | paste -sd /)"
+check "both changes are on disk" "two nine ten" "$(sed -n '2p;9p;10p' lines | paste -sd ' ')"
+check "the commit has only its change" "1 file changed, 1 insertion(+), 1 deletion(-)" "$(git show --shortstat --format= | sed 's/^ *//')"
+
+new_repo "the agent sees your uncommitted work"
+echo mine >my-new
+sed -i 's/^9$/nine/' lines
+assigned "cp my-new seen-new; sed -n 9p lines >>seen-new; $commit_all"
+"$assign" accept "$id" >/dev/null
+check seen "mine nine" "$(paste -sd ' ' seen-new)"
+
+new_repo "you changed the same line"
+assigned "sed -i s/^2$/two/ lines; $commit_all"
+sed -i 's/^2$/zwei/' lines
+refused "same lines since: lines"
+
+new_repo "it changed a line you haven't committed"
+sed -i 's/^2$/zwei/' lines
+assigned "sed -i s/^zwei$/two/ lines; $commit_all"
+refused "commit that first"
+
+new_repo "it changed a file git doesn't have yet"
+echo mine >my-new
+assigned "echo theirs >>my-new; $commit_all"
+refused "commit that first"
+
+new_repo "you staged the same line and put it back on disk"
+assigned "sed -i s/^2$/two/ lines; $commit_all"
+sed -i 's/^2$/zwei/' lines
+git add lines
+sed -i 's/^zwei$/2/' lines
+refused "staged"
+
+new_repo "new, deleted, renamed, executable and binary files"
+head -c 300 /dev/urandom >blob
+seq 20 30 >name
+git add -A
+git commit -qm more
+assigned "mkdir a; echo new >'a/with space-new'; git rm -q other; git mv name renamed; chmod +x lines; head -c 300 /dev/zero >blob; $commit_all"
+"$assign" accept "$id" >/dev/null
+check status "" "$(git status --porcelain)"
+check "new file" new "$(cat 'a/with space-new')"
+check "deleted and renamed" ".gitignore a blob lines renamed" "$(ls -A | grep -vx .git | paste -sd ' ')"
+check "executable" yes "$([ -x lines ] && echo yes)"
+check "binary" 0 "$(tr -d '\0' <blob | wc -c)"
+
+new_repo "it deleted a file you changed"
+assigned "git rm -q other; $commit_all"
+echo more >>other
+refused "other"
+
+new_repo "you made a file with the same name"
+assigned "echo theirs >x-new; $commit_all"
+echo mine >x-new
+refused "x-new"
+
+new_repo "an ignored file of yours is in the way"
+assigned "echo theirs >x-new.ignored; git add -f x-new.ignored; $commit_all"
+echo mine >x-new.ignored
+refused "in the way"
+
+new_repo "a merge isn't finished"
+assigned "sed -i s/^2$/two/ lines; $commit_all"
+git switch -qc side && sed -i 's/^5$/a/' lines && git commit -qam side
+git switch -q main && sed -i 's/^5$/b/' lines && git commit -qam main
+git merge -q side >/dev/null 2>&1
+refused "finish a merge"
+
+new_repo "the branch can't move after the files were written"
+echo staged >>other
+git add other
+assigned "sed -i s/^2$/two/ lines; $commit_all"
+printf '#!/bin/sh\nexit 1\n' >.git/hooks/reference-transaction
+chmod +x .git/hooks/reference-transaction
+refused "at the same moment"
+
+new_repo "you committed meanwhile"
+assigned "sed -i s/^2$/two/ lines; $commit_all"
+echo more >>other
+git commit -qam mine
+"$assign" accept "$id" >/dev/null
+check "on top of yours" "feat: the change/mine/first" "$(git log --format=%s | paste -sd /)"
+check status "" "$(git status --porcelain)"
+
+new_repo "several commits become one"
+assigned "sed -i s/^2$/two/ lines; git commit -qam 'feat: one'; sed -i s/^3$/three/ lines; git commit -qam 'test: two'"
+"$assign" accept "$id" >/dev/null
+check "one commit" "feat: one/first" "$(git log --format=%s | paste -sd /)"
+check "both messages" 1 "$(git log -1 --format=%B | grep -c 'test: two')"
+
+new_repo "it changed nothing"
+assigned :
+check reply 'failed my report' "$(jq -r '.state + " " + .note' <<<"$reply")"
+
+new_repo "the session failed after a commit"
+echo failed >"$tmp/session"
+assigned "sed -i s/^2$/two/ lines; $commit_all"
+check state failed "$(jq -r .state <<<"$reply")"
+check "accept is refused" "there is no commit to accept" "$("$assign" accept "$id" 2>&1)"
+
+new_repo "dropping"
+assigned "sed -i s/^2$/two/ lines; $commit_all"
+check "one at a time" "repo already has an assignment: accept or drop it first" "$("$assign" start urn:uuid:2 . 2>&1)"
+check listed urn:uuid:1 "$("$assign" list | jq -r '.[].action')"
+"$assign" drop "$id"
+check "nothing left over" "[]" "$("$assign" list)$(git worktree list | tail -n +2)$(git for-each-ref refs/assign refs/heads/agent)$(git status --porcelain)"
+check "the action" "clearhead update action urn:uuid:1 --state not-started" "$(tail -n 1 "$LOG")"
+
+new_repo "a repository that holds others"
+touch .gitmodules
+check refused "repo holds other repositories: assign to one of them" "$("$assign" start urn:uuid:1 . 2>&1)"
+
+new_repo "the agent can't start"
+echo false >"$AGENT_DO"
+"$assign" start urn:uuid:1 . >/dev/null 2>&1 && check "start fails" yes no
+check "nothing left over" "" "$(ls "$ASSIGN_STATE")$(git worktree list | tail -n +2)$(cat "$LOG")"
+
+[ "$failures" = 0 ] && echo "all passed" || { echo "$failures failed"; exit 1; }
