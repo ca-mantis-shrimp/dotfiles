@@ -367,8 +367,16 @@ local git = vim
   }, { cwd = root, text = true })
   :wait()
 local made = vim.trim(git.stdout)
-local ready =
-  vim.json.encode({ state = "ready", commit = made, subject = "feat: two", note = "I couldn't run the tests" })
+local ready = vim.json.encode({
+  state = "ready",
+  commit = made,
+  subject = "feat: two",
+  note = "I couldn't run the tests",
+  actions = {
+    { id = "1", name = "Do it", depth = 0, done = false },
+    { id = "2", name = "Part", depth = 1, done = true },
+  },
+})
 
 put(".gitmodules", { '[submodule "code"]', "  path = code" })
 local select = vim.ui.select
@@ -430,6 +438,7 @@ test("an assigned action keeps its mark while its file is rewritten, and ends in
   local report, message, change =
     text:find("I couldn't run the tests", 1, true), text:find("feat: two"), text:find("%+two")
   assert(#api.nvim_list_tabpages() == 2 and report < message and message < change, text)
+  assert(text:match("^KEEPING IT COMPLETES %[x%], AND LEAVES %[ %] OPEN||%[ %] Do it|  %[x%] Part||WHAT"), text)
   ask.follow()
   assert(#api.nvim_list_tabpages() == 1 and mark_at(2) == "○ 1 commit")
 end)
@@ -591,6 +600,31 @@ test("the log of a commit is there afterwards, also from pi, and closing the tab
   assert(vim.wait(5000, function()
     return #api.nvim_list_tabpages() == 1 and mark_at(2) == nil
   end, 10))
+end)
+
+test("a charter is assigned from its document, and its mark sits on the title", function()
+  assigned(ready)
+  fn.mkdir(root .. "/.clearhead/charters", "p")
+  put(".clearhead/charters/plan.md", { "---", "id: " .. uuid, "alias: plan", "---", "# The plan", "", "Why #1." })
+  vim.cmd("silent edit " .. root .. "/.clearhead/charters/plan.md")
+  ask.assign()
+  assert(logged("start urn:uuid:" .. uuid .. " " .. root .. "/code"))
+  assert(vim.wait(5000, function()
+    return mark_at(5) == "● 1 commit"
+  end, 10))
+  api.nvim_win_set_cursor(0, { 5, 0 })
+  ask.follow()
+  assert(vim.wo.winbar:match("keep it"))
+  api.nvim_feedkeys("gl", "xm", false)
+  assert(fn.getline(1) == "# The plan")
+  ask.revert()
+  assert(vim.wait(5000, function()
+    return #api.nvim_list_tabpages() == 1 and mark_at(5) == nil
+  end, 10))
+  put("notes.md", { "---", "id: " .. uuid, "---" })
+  vim.cmd("silent edit " .. root .. "/notes.md")
+  ask.assign()
+  assert(notices[#notices]:match("needs an action"), "only a charter's own document counts")
 end)
 
 test("a running agent can be stopped from its log", function()

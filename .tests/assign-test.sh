@@ -13,7 +13,24 @@ git config --global init.defaultBranch main
 mkdir "$tmp/bin"
 stub() { { echo '#!/usr/bin/env bash'; cat; } >"$tmp/bin/$1"; chmod +x "$tmp/bin/$1"; }
 stub brief <<<'echo "the brief of $1"'
-stub clearhead <<<'echo "clearhead $*" >>"$LOG"'
+# Action 1 stands alone. 2 has 3 (done), 4 with 5 under it, and 6; charter "plan" holds 1 and 2.
+stub clearhead <<'END'
+case "$*" in
+"show action urn:uuid:plan"*) exit 1 ;;
+"show action"*) ;;
+"show charter"*) echo '{"charters": [{"alias": "plan", "id": "9"}]}' ;;
+"read actions"*) cat "$STUB/actions.json" ;;
+*) echo "clearhead $*" >>"$LOG" ;;
+esac
+END
+jq -n '{actions: [
+  {id: "1", name: "one", state: "in_progress", charter: "plan"},
+  {id: "2", name: "two", state: "not_started", charter: "plan"},
+  {id: "3", name: "three", state: "completed", charter: "plan", parentId: "2"},
+  {id: "4", name: "four", state: "not_started", charter: "plan", parentId: "2"},
+  {id: "5", name: "five", state: "not_started", charter: "plan", parentId: "4"},
+  {id: "6", name: "six", state: "blocked", charter: "plan", parentId: "2"},
+  {id: "7", name: "elsewhere", state: "not_started", charter: "other"}]}' >"$tmp/actions.json"
 stub agent-stop <<<'echo "agent-stop $*" >>"$LOG"'
 # The fields of a real session record (agent-sandbox, 2026-12-31): a good one is "finished" with "ok": true.
 stub agent-result <<'END'
@@ -28,6 +45,8 @@ set -e
 git clone -q "$PWD" "$STUB/clone"
 cd "$STUB/clone"
 git switch -q -c agent/ws
+while [ "$1" != --prompt ]; do shift; done
+cp "$2" "$STUB/prompt"
 . "$AGENT_DO"
 echo ws/1
 END
@@ -54,7 +73,7 @@ new_repo() { # <name of the case>: ten numbered lines, one other file, one ignor
 commit_all='git add -A; git commit -qm "feat: the change"'
 assigned() { # <what the agent does>: start, and wait for it
   printf '%s\n' "$1" >"$AGENT_DO"
-  id=$("$assign" start urn:uuid:1 .) && reply=$("$assign" wait "$id")
+  id=$("$assign" start "urn:uuid:${2:-1}" .) && reply=$("$assign" wait "$id")
 }
 now() { git rev-parse HEAD; git status --porcelain; git diff; git diff --cached; cat lines other ./*new* 2>/dev/null; true; }
 refused() { # <words in the reason>
@@ -177,6 +196,69 @@ assigned "sed -i s/^2$/two/ lines; git commit -qam 'feat: one'; sed -i s/^3$/thr
 "$assign" accept "$id" >/dev/null
 check "one commit" "feat: one/first" "$(git log --format=%s | paste -sd /)"
 check "both messages" 1 "$(git log -1 --format=%B | grep -c 'test: two')"
+
+shown() { jq -r '.actions[] | "\(.depth)\(.name)\(if .done then "+" else "" end)"' <<<"$reply" | paste -sd ' '; }
+change="sed -i s/^2$/two/ lines; git commit -qam 'feat: x"
+new_repo "an action by itself needs no naming"
+assigned "$change'"
+check "what it shows" "0one+" "$(shown)"
+
+new_repo "an action with others under it: only what is finished is completed"
+assigned "$change
+
+Completes: urn:uuid:5
+Completes: #4
+Completes: urn:uuid:7'" 2
+check "what it shows" "0two 1four+ 2five+ 1six" "$(shown)"
+"$assign" accept "$id" >/dev/null 2>"$tmp/said"
+check "children first, and the parent stays open" \
+  "clearhead update action urn:uuid:2 --state in-progress/clearhead complete action urn:uuid:5/clearhead complete action urn:uuid:4" \
+  "$(paste -sd / "$LOG")"
+check "it says what is left" "Still open: 2" "$(cat "$tmp/said")"
+
+new_repo "a parent named with something open under it isn't finished"
+assigned "$change
+
+Completes: urn:uuid:2
+Completes: urn:uuid:4'" 2
+check "what it shows" "0two 1four 2five 1six" "$(shown)"
+
+new_repo "nothing named, nothing completed"
+assigned "$change'" 2
+check "what it shows" "0two 1four 2five 1six" "$(shown)"
+
+new_repo "several commits, everything named"
+assigned "$change
+
+Completes: urn:uuid:5
+Completes: urn:uuid:4'; sed -i s/^3$/three/ lines; git commit -qam 'feat: y
+
+Completes: urn:uuid:6
+Completes: urn:uuid:2'" 2
+check "what it shows" "0two+ 1four+ 2five+ 1six+" "$(shown)"
+
+new_repo "a charter brings all its open actions, and is never completed itself"
+assigned "$change
+
+Completes: urn:uuid:1'" plan
+check "what it shows" "0one+ 0two 1four 2five 1six" "$(shown)"
+"$assign" accept "$id" >/dev/null 2>&1
+check "the actions" "clearhead complete action urn:uuid:1" "$(paste -sd / "$LOG")"
+check "the brief says what it is" 1 "$(grep -c "is a ClearHead charter" "$tmp/prompt")"
+
+new_repo "turning a charter down changes no action"
+assigned "$change'" plan
+"$assign" drop "$id"
+check "the actions" "" "$(cat "$LOG")"
+
+new_repo "it is told when it starts from work you haven't committed"
+assigned :
+check "clean" 0 "$(grep -c "isn't committed yet" "$tmp/prompt")"
+"$assign" drop "$id"
+rm -rf "$tmp/clone"
+echo mine >>other
+assigned :
+check "with work" 1 "$(grep -c "isn't committed yet" "$tmp/prompt")"
 
 new_repo "it changed nothing"
 assigned :

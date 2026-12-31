@@ -1,30 +1,33 @@
 #!/usr/bin/env bash
-# Assign a ClearHead action to an agent, and get one commit back to review.
+# Assign a ClearHead action or charter to an agent, and get one commit back to review.
 #
-#   assign start <action> <repo>   hand it over; prints an id. Run it in the action's workspace.
+#   assign start <target> <repo>   hand it over; prints an id. Run it in the workspace it belongs to.
 #   assign wait <id>               block until there is something to read; prints JSON:
-#                                  {"state": "ready", "commit": "...", "subject": "...", "note": "..."} or
+#                                  {"state": "ready", "commit": "...", "subject": "...", "note": "...",
+#                                  "actions": [{"id", "name", "depth", "done"}]} or
 #                                  {"state": "failed", "note": "..."}. The note is the agent's closing report
 #   assign watch <id>              follow the agent live, in a terminal
 #   assign transcript <id>         where its session is written, as JSON lines (Neovim shows this one)
-#   assign accept <id>             put the change on your branch as one commit, and complete the action
+#   assign accept <id>             put the change on your branch as one commit, and complete what it finished
 #   assign drop <id>               stop it if it runs, and forget it
 #   assign list                    everything not accepted or dropped yet, as JSON
 #
 # The agent starts from your files as they are on disk, uncommitted work included, and works in an agent-sandbox
 # workspace, never in your checkout. Accepting is all or nothing: uncommitted and staged work stays as it was, and if
 # the change doesn't fit what you have now, nothing is touched. One repository per assignment, one at a time in each.
+# An action brings everything open under it, and a charter all its open actions. The agent names what it finished in
+# "Completes:" trailers, and only that is completed: never a parent with something open under it, never a charter.
 # Design: ~/Products/assistant/discussions/two-cursors.md
 set -euo pipefail
 state=${ASSIGN_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/assign}
-brief=${ASSIGN_BRIEF:-$HOME/Products/meta-analysis/workflows/wf-brief}
+make_brief=${ASSIGN_BRIEF:-$HOME/Products/meta-analysis/workflows/wf-brief}
 
 fail() { echo "$*" >&2; exit 1; }
 load() { # <id>: its folder, and what start wrote down
   dir=$state/${1:?which assignment?}
   [ -f "$dir/meta.json" ] || fail "no assignment $1"
-  { read -r action; read -r workspace; read -r repo; read -r base; read -r run; } \
-    < <(jq -r '.action, .workspace, .repo, .base, .run' "$dir/meta.json")
+  { read -r action; read -r workspace; read -r repo; read -r base; read -r run; read -r kind; } \
+    < <(jq -r '.action, .workspace, .repo, .base, .run, .kind' "$dir/meta.json")
   ref=refs/assign/$1
 }
 
@@ -38,8 +41,20 @@ files_now() {
   rm -f "$index"
 }
 
+# What is open under an action, itself first, or in a charter: [{id, name, depth}], in the order of the file.
+open_under() { # <target> <kind>
+  local alias=
+  [ "$2" = action ] || alias=$(clearhead show charter "$1" --json | jq -r '.charters[0] | .alias // .id')
+  clearhead read actions --format json | jq -c --arg id "${1#urn:uuid:}" --arg charter "$alias" '
+    .actions as $all
+    | def under($depth): . as $one
+        | (select(.state != "completed" and .state != "cancelled") | {id, name, depth: $depth}),
+          ($all[] | select(.parentId == $one.id) | under($depth + 1));
+      [$all[] | select(if $charter == "" then .id == $id else .charter == $charter and .parentId == null end) | under(0)]'
+}
+
 start() {
-  local head tree id work prompt
+  local head tree id work prompt brief kind actions snapshot=
   action=${1:?which action?} workspace=$PWD
   repo=$(git -C "${2:?which repository?}" rev-parse --show-toplevel)
   head=$(git -C "$repo" rev-parse --verify -q HEAD) || fail "$repo has no commits yet"
@@ -48,11 +63,20 @@ start() {
     [ ! -f "$meta" ] || [ "$(jq -r .repo "$meta")" != "$repo" ] ||
       fail "$(basename "$repo") already has an assignment: accept or drop it first"
   done
-  brief=$("$brief" "$action") || fail "that action has no brief"
+  kind=charter
+  clearhead show action "$action" >/dev/null 2>&1 && kind=action
+  brief=$("$make_brief" "$action") || fail "that $kind has no brief"
+  actions=$(open_under "$action" "$kind") && [ "$actions" != "[]" ] || fail "that $kind has nothing open"
   tree=$(files_now)
   base=$head
   [ "$tree" = "$(git -C "$repo" rev-parse "$head^{tree}")" ] ||
-    base=$(git -C "$repo" commit-tree "$tree" -p "$head" -m "Files as they were when this was assigned")
+    {
+      base=$(git -C "$repo" commit-tree "$tree" -p "$head" -m "Files as they were when this was assigned")
+      snapshot="
+The newest commit you start from is a snapshot of work that isn't committed yet (git show HEAD). Build on it, but don't
+write that it was already there: say what relies on it.
+"
+    }
 
   id=$(date +%Y%m%d-%H%M%S)
   dir=$state/$id
@@ -64,22 +88,42 @@ start() {
   git -C "$repo" worktree add -q --detach --no-checkout "$work" "$base"
   prompt=$dir/prompt.md
   cat >"$prompt" <<END
-Run kind: work. Do exactly this action and no other, in this repository, and keep the closing report short.
+Run kind: work. The brief below is a ClearHead $kind and everything open under it. Do that and nothing else, in this
+repository, and keep the closing report short.
+
+Work through the open actions, each after the ones it waits for (<). Leave an action open when it needs another
+repository or a person (+human), or can't be done without guessing, and say which and why in the closing report. Stop
+while the change is still small enough to read in one sitting. If nothing can be done, commit nothing.
 
 Someone reads the result as one commit without having watched you, so finish with a single commit whose message says what
-changes for a user, what you checked and what you didn't. Leave .clearhead/ alone. If the action turns out bigger than it
-looks, needs another repository, or can't be done without guessing, commit nothing and say why in the closing report.
-
+changes for a user, what you checked and what you didn't. Leave .clearhead/ alone. End the message with one line for each
+action that is now finished, whole and checked, also when it turned out to be done before you started:
+Completes: urn:uuid:<the id after its #>
+An action with something open under it isn't finished.
+$snapshot
 Brief:
 $brief
 END
   run=$(cd "$work" && agent-run --label "$action" --prompt "$prompt" 2>"$dir/start.log") ||
     fail "the agent didn't start: $(tail -n 2 "$dir/start.log")"
   jq -n --arg id "$id" --arg action "$action" --arg workspace "$workspace" --arg repo "$repo" --arg base "$base" \
-    --arg run "$run" '$ARGS.named' >"$dir/meta.json"
+    --arg run "$run" --arg kind "$kind" '$ARGS.named' >"$dir/meta.json"
+  echo "$actions" >"$dir/actions.json"
   trap - EXIT
-  clearhead update action "$action" --state in-progress >/dev/null || echo "couldn't mark the action in progress" >&2
+  [ "$kind" = charter ] || clearhead update action "$action" --state in-progress >/dev/null ||
+    echo "couldn't mark the action in progress" >&2
   echo "$id"
+}
+
+# Which of the actions a commit message finishes: the ones it names, unless something under them stays open. An action
+# with nothing under it that was assigned by itself is what the commit is, so it needs no naming.
+finished() { # <message>
+  grep -oiE '^Completes: *(urn:uuid:|#)?[^ ]+' <<<"$1" | sed -E 's/^[^:]*: *(urn:uuid:|#)?//' | jq -cRs \
+    --arg kind "$kind" --slurpfile actions "$dir/actions.json" '
+    split("\n") as $named | $actions[0] as $all | ($kind == "action" and ($all | length) == 1) as $alone
+    | [range($all | length) as $i | $all[$i] as $one
+        | ([$all[$i + 1:] | label $out | .[] | if .depth <= $one.depth then break $out else . end]) as $under
+        | $one + {done: ($alone or all($one, $under[]; .id | IN($named[])))}]'
 }
 
 # Whatever the agent committed becomes one commit on the files it started from.
@@ -97,7 +141,7 @@ collect() {
     commit=$(git -C "$repo" commit-tree "$branch^{tree}" -p "$base" -m "$message")
     git -C "$repo" update-ref "$ref" "$commit"
     jq -n --arg commit "$commit" --arg subject "$(git -C "$repo" show -s --format=%s "$commit")" \
-      '{state: "ready"} + $ARGS.named' >"$dir/done.tmp"
+      --argjson actions "$(finished "$message")" '{state: "ready"} + $ARGS.named' >"$dir/done.tmp"
   else
     [ "$session" = ok ] || note="the session ended with: $session. $note"
     jq -n --arg note "${note:-it finished without changing anything}" '{state: "failed"} + $ARGS.named' >"$dir/done.tmp"
@@ -126,7 +170,7 @@ patch() { git -C "$repo" diff --binary --full-index --no-renames --no-ext-diff -
 put() { git -C "$repo" apply --allow-empty --whitespace=nowarn "$@"; }
 
 accept() {
-  local head index files new_head new_index new_files landed
+  local head index files new_head new_index new_files landed actions one left
   load "$1"
   commit=$(git -C "$repo" rev-parse -q --verify "$ref") || fail "there is no commit to accept"
   head=$(git -C "$repo" rev-parse HEAD)
@@ -146,9 +190,14 @@ accept() {
     git -C "$repo" read-tree "$index" || true # when the index was locked, it never changed
     fail "the repository changed at the same moment. Nothing was changed, try again"
   fi
+  actions=$(jq -c .actions "$dir/done.json")
   forget
-  (cd "$workspace" && clearhead complete action "$action" >/dev/null) ||
-    echo "the change is in, but the action couldn't be completed" >&2
+  for one in $(jq -r 'reverse[] | select(.done) | .id' <<<"$actions"); do # what is under an action goes first
+    (cd "$workspace" && clearhead complete action "urn:uuid:$one" >/dev/null) ||
+      echo "the change is in, but this action couldn't be completed: $one" >&2
+  done
+  left=$(jq -r 'map(select(.done | not)) | if length == 0 then empty else "Still open: \(length)" end' <<<"$actions")
+  [ -z "$left" ] || echo "$left" >&2
   echo "$landed"
 }
 
@@ -164,7 +213,7 @@ drop() {
   load "$1"
   [ -f "$dir/done.json" ] || agent-stop "$run" >&2 || true
   forget
-  (cd "$workspace" && clearhead update action "$action" --state not-started >/dev/null) ||
+  [ "$kind" = charter ] || (cd "$workspace" && clearhead update action "$action" --state not-started >/dev/null) ||
     echo "couldn't put the action back to not started" >&2
 }
 

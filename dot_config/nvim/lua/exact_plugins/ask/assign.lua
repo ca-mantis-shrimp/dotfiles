@@ -1,4 +1,4 @@
--- Hand the action under the cursor to an agent. The work happens in ~/.local/bin/assign, outside Neovim, so it goes on
+-- Hand the action under the cursor, or the charter you are in, to an agent, with everything open under it. The work happens in ~/.local/bin/assign, outside Neovim, so it goes on
 -- when Neovim quits; opening the action's file again picks its mark up.
 local M = { command = { "assign" } }
 
@@ -10,18 +10,48 @@ function M.run(args, cwd, done)
   end
 end
 
--- The line of an action, found by its id, because lines move and the file is rewritten when a state changes.
-function M.row(buf, action)
-  local id = action:match("[%x-]+$")
-  for number, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
-    if line:find("#" .. id, 1, true) then
-      return number - 1
+-- A charter's document names its id at the top, between two lines of dashes.
+local function charter_id(lines)
+  for number, line in ipairs(lines) do
+    if number > 1 and line == "---" or number == 1 and line ~= "---" then
+      return nil
+    end
+    local id = line:match("^id:%s*['\"]?(%x+%-[%x-]+)")
+    if id then
+      return id
     end
   end
 end
 
+-- What you are pointing at: the action under the cursor, or the charter whose document this is.
+function M.target(buf)
+  if vim.bo[buf].filetype == "actions" then
+    return require("clearhead.actions").id_under_cursor()
+  end
+  local id = vim.api.nvim_buf_get_name(buf):match("/%.clearhead/charters/.*%.md$")
+    and charter_id(vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+  return id and "urn:uuid:" .. id
+end
+
+-- The line of an action, found by its id, because lines move and the file is rewritten when a state changes. For a
+-- charter it is the title.
+function M.row(buf, target)
+  local id = target:match("[%x-]+$")
+  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  local charter = charter_id(lines) == id
+  for number, line in ipairs(lines) do
+    if charter and line:match("^# ") or line:find("#" .. id, 1, true) then
+      return number - 1
+    end
+  end
+  return charter and 0 or nil
+end
+
 function M.name(buf, row)
   local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ""
+  if line:match("^# ") then
+    return vim.trim(line:sub(3))
+  end
   return vim.trim((line:gsub("^[%s>]*%[.%]%s*", ""):gsub("%s+[=$!+*@%^#%%<].*$", "")))
 end
 

@@ -94,6 +94,18 @@ local function diff_of(ask)
     vim.list_extend(lines, vim.split(vim.trim(text), "\n", { plain = true }))
     table.insert(lines, "")
   end
+  local actions = vim.tbl_map(function(action)
+    return ("  "):rep(action.depth) .. (action.done and "[x] " or "[ ] ") .. action.name
+  end, ask.actions or {})
+  if #actions > 0 then
+    local open = vim.iter(ask.actions):any(function(action)
+      return not action.done
+    end)
+    section(
+      open and "KEEPING IT COMPLETES [x], AND LEAVES [ ] OPEN" or "KEEPING IT COMPLETES",
+      table.concat(actions, "\n")
+    )
+  end
   if vim.trim(ask.note or "") ~= "" then
     section("WHAT THE AGENT SAYS", ask.note)
   end

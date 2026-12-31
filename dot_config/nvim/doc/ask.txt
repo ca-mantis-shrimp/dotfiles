@@ -28,14 +28,19 @@ at a time per file. If you change the same lines first, yours win.
 ASSIGN                                                            *ask-assign*
 
  1. Save, put the cursor on a ClearHead action, and hand it over:  |<leader>d|
-    The action is the whole brief, so there is nothing to type. If the project
-    holds other repositories, you pick one: an assignment changes one of them.
+    It brings everything still open under it. In a charter's document the same
+    key hands over the whole charter: all its open actions. That is the brief,
+    so there is nothing to type. If the project holds other repositories, you
+    pick one: an assignment changes one of them.
  2. Keep working, or quit. It goes on without Neovim, and the mark comes back
     when you open the file. |<leader>f| on the mark opens the log, live.
- 3. Read the commit:    |<leader>f|, from the mark or from the log. What the agent
-                        says about it comes first, then the change.
+ 3. Read the commit:    |<leader>f|, from the mark or from the log. At the top is
+                        what keeping it completes and what stays open, then
+                        what the agent says, then the change.
  4. Keep it:            |<leader>F|, while reading it. It becomes one commit on
-                        your branch, not pushed, and the action is completed.
+                        your branch, not pushed, and what the agent finished
+                        is completed. An action with something open under it
+                        stays open, and closing a charter is up to you.
     Or turn it down:    |<leader>x|. The action goes back to not started.
 
 The log is a normal buffer: search it, yank from it. Each command, edit and
@@ -55,7 +60,7 @@ KEYS                                                                *ask-keys*
 <leader>K           Ask about this line                            *<leader>K*
 <leader>r{motion}   Edit these lines (also a selection)            *<leader>r*
 <leader>R           Edit at this line                              *<leader>R*
-<leader>d           Assign the action here to an agent             *<leader>d*
+<leader>d           Assign this action or charter                  *<leader>d*
 <leader>f           Follow the answer here or the next unread; again  *<leader>f*
                     to come back
 <leader>x           Take back the edit, or turn down the assignment *<leader>x*

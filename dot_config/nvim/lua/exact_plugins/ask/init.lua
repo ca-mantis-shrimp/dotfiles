@@ -2,7 +2,7 @@
 -- Ask answers with places to look: a mark waits where you asked, and nothing opens until you follow it (trail.lua).
 -- Edit changes this one file directly, as one undo step, and marks what it changed (edit.lua). One at a time per file,
 -- in as many files as you like; the statusline counts what is running and what is ready.
--- Assign hands the action under the cursor to an agent, which brings back one commit to read (assign.lua), read in one tab with
+-- Assign hands an action or a charter, with everything open under it, to an agent, which brings back one commit to read (assign.lua), read in one tab with
 -- the log of how it was made (review.lua, log.lua).
 --
 -- Keys and workflow: :help ask (doc/ask.txt)
@@ -392,28 +392,28 @@ local function wait_for(ask)
     end
     local ok, reply = pcall(vim.json.decode, result.stdout)
     if ok and reply.state == "ready" then
-      ask.commit, ask.subject, ask.note = reply.commit, reply.subject, reply.note
+      ask.commit, ask.subject, ask.note, ask.actions = reply.commit, reply.subject, reply.note, reply.actions
       return finish(ask)
     end
     finish(ask, ok and reply.note or vim.trim(result.stderr))
   end)
 end
 
--- Hand the action under the cursor to an agent.
+-- Hand the action under the cursor, or the charter you are in, to an agent.
 function M.assign()
   local buf = api.nvim_get_current_buf()
-  local action = vim.bo[buf].filetype == "actions" and require("clearhead.actions").id_under_cursor()
+  local action = assign.target(buf)
   if not action then
-    return vim.notify("Assign needs an action under the cursor")
+    return vim.notify("Assign needs an action under the cursor, or a charter")
   end
   if vim.bo[buf].modified then
-    return vim.notify("Save the actions first: the agent reads them from disk", vim.log.levels.WARN)
+    return vim.notify("Save this first: the agent reads it from disk", vim.log.levels.WARN)
   end
   local known = vim.iter(asks):find(function(ask)
     return ask.action == action
   end)
   if known then
-    return vim.notify("That action is already assigned")
+    return vim.notify("That is already assigned")
   end
   local root, file = project_of(buf)
   assign.choose_repo(root, function(repo)
@@ -435,7 +435,7 @@ function M.assign()
   end)
 end
 
--- Opening or reloading an actions file: put the marks back, and pick up what was assigned before Neovim started.
+-- Opening or reloading an actions file or a charter: put the marks back, and pick up what was assigned before Neovim started.
 local function restore(buf)
   for _, ask in ipairs(asks) do
     if ask.verb == "assign" then
@@ -499,14 +499,14 @@ api.nvim_create_autocmd("BufWritePost", {
   end,
 })
 api.nvim_create_autocmd("BufReadPost", {
-  desc = "Show which actions are assigned",
+  desc = "Show which actions and charters are assigned",
   group = group,
-  pattern = "*.actions",
+  pattern = { "*.actions", "*/.clearhead/charters/*.md" },
   callback = function(event)
     restore(event.buf)
   end,
 })
-vim.keymap.set("n", "<leader>d", M.assign, { desc = "[d]elegate this action to an agent" })
+vim.keymap.set("n", "<leader>d", M.assign, { desc = "[d]elegate this action or charter to an agent" })
 vim.keymap.set("n", "<leader>f", M.follow, { desc = "[f]ollow an answer, edit or assignment, or come back" })
 vim.keymap.set("n", "<leader>x", M.revert, { desc = "Take back this edit, or turn down this commit" })
 vim.keymap.set("n", "<leader>F", function()
