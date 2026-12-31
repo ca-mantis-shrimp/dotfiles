@@ -145,6 +145,7 @@ local function write()
   end
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
+  vim.b[buf].neorex_title = "Say to the agent"
   api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(ask.unsent or "", "\n", { plain = true }))
   local win = api.nvim_open_win(buf, true, { split = "below", win = open.win, height = 4 })
   vim.wo[win][0].winbar = " Say to the agent   <CR> send   <C-j> new line   q never mind"
@@ -217,6 +218,7 @@ function M.open(ask, view)
     if not buf then
       return false
     end
+    vim.b[buf].neorex_title = (view == "log" and "Log: " or "Commit: ") .. (ask.question or "assignment")
     vim.keymap.set("n", "gl", flip, { buffer = buf, desc = "Flip between the commit and the log" })
     vim.keymap.set("n", "i", write, { buffer = buf, desc = "Say something to the agent" })
   end
