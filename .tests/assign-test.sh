@@ -34,7 +34,9 @@ jq -n '{actions: [
 stub agent-stop <<<'echo "agent-stop $*" >>"$LOG"'
 # The fields of a real session record (agent-sandbox, 2026-12-31): a good one is "finished" with "ok": true.
 stub agent-result <<'END'
-jq -n --arg state "$(cat "$STUB/session")" \
+n=${1#*/}
+while [ -e "$STUB/slow" ] && [ ! -e "$STUB/ended.$n" ] && [ ! -e "$STUB/session.$n" ]; do sleep 0.05; done
+jq -n --arg state "$(cat "$STUB/session.$n" 2>/dev/null || cat "$STUB/session")" \
   '{n: 1, state: $state, ok: ($state == "finished"), closing: "my report"} +
     if $state == "finished" then {outcome: $state, exit: 0} else {outcome: "failed:exit:1", exit: 1} end'
 END
@@ -42,6 +44,16 @@ stub agent-harvest <<<'git fetch -q "$STUB/clone" "+agent/ws:agent/ws" 2>/dev/nu
 # Works in a clone of HEAD, like the sandbox, by sourcing $AGENT_DO there.
 stub agent-run <<'END'
 set -e
+if [ "$1" = --in ]; then # said to a session there is already
+  [ ! -s "$STUB/refusal" ] || { echo "agent-run > $(cat "$STUB/refusal")" >&2; exit 1; }
+  printf '%s\n' "$@" >"$STUB/steered"
+  echo stopped >"$STUB/session.1"
+  cd "$STUB/clone"
+  . "$STUB/then"
+  touch "$STUB/ended.2"
+  echo ws/2
+  exit
+fi
 git clone -q "$PWD" "$STUB/clone"
 cd "$STUB/clone"
 git switch -q -c agent/ws
@@ -59,7 +71,7 @@ check() { # <what> <expected> <actual>
 }
 new_repo() { # <name of the case>: ten numbered lines, one other file, one ignored pattern
   name=$1
-  rm -rf "$tmp/repo" "$tmp/clone" "$tmp/state"
+  rm -rf "$tmp/repo" "$tmp/clone" "$tmp/state" "$tmp"/session.* "$tmp"/ended.* "$tmp/slow" "$tmp/refusal"
   : >"$LOG"
   echo finished >"$tmp/session"
   git init -q "$tmp/repo"
@@ -89,7 +101,7 @@ new_repo "a clean checkout"
 assigned "sed -i s/^2$/two/ lines; $commit_all"
 check state ready "$(jq -r .state <<<"$reply")"
 check "its closing report comes with it" "my report" "$(jq -r .note <<<"$reply")"
-check "where its session is written" /runs/ws/transcripts/1.jsonl "$(AGENT_RUNS=/runs "$assign" transcript "$id")"
+check "where its session is written" '[{"path":"/runs/ws/transcripts/1.jsonl","said":null}]' "$(AGENT_RUNS=/runs "$assign" sessions "$id")"
 check "your checkout waits untouched" "" "$(git status --porcelain)"
 check "the line is unchanged until accepted" 2 "$(sed -n 2p lines)"
 "$assign" accept "$id" >/dev/null
@@ -246,6 +258,42 @@ check "what it shows" "0one+ 0two 1four 2five 1six" "$(shown)"
 check "the actions" "clearhead complete action urn:uuid:1" "$(paste -sd / "$LOG")"
 check "the brief says what it is" 1 "$(grep -c "is a ClearHead charter" "$tmp/prompt")"
 
+new_repo "saying something to a running agent: only what comes after it is the result"
+touch "$tmp/slow"
+echo : >"$AGENT_DO"
+id=$("$assign" start urn:uuid:1 .)
+"$assign" wait "$id" >"$tmp/waited" &
+sleep 0.3
+echo "sed -i s/^3$/three/ lines; $commit_all" >"$tmp/then"
+"$assign" steer "$id" "only line 3"
+wait $!
+check "the one waiting gets the new commit" ready "$(jq -r .state "$tmp/waited")"
+check "how it is told" "--in/ws/--continue/--prompt/only line 3" "$(head -n 5 "$tmp/steered" | paste -sd /)"
+check "both sessions, and what was said" \
+  '[{"path":"/runs/ws/transcripts/1.jsonl","said":null},{"path":"/runs/ws/transcripts/2.jsonl","said":"only line 3"}]' \
+  "$(AGENT_RUNS=/runs "$assign" sessions "$id")"
+"$assign" accept "$id" >/dev/null
+check "the file" three "$(sed -n 3p lines)"
+
+new_repo "saying something about a finished commit replaces it"
+assigned "sed -i s/^2$/two/ lines; $commit_all"
+echo "sed -i s/^two$/zwei/ lines; git commit -qa --amend -m 'feat: better'" >"$tmp/then"
+"$assign" steer "$id" "in German"
+check "there is no commit to keep until it is done" "there is no commit to accept" "$("$assign" accept "$id" 2>&1)"
+check "the new one" "ready feat: better" "$("$assign" wait "$id" | jq -r '.state + " " + .subject')"
+"$assign" accept "$id" >/dev/null
+check "one commit" "feat: better/first" "$(git log --format=%s | paste -sd /)"
+check "the file" zwei "$(sed -n 2p lines)"
+
+new_repo "when it can't be told, nothing changes"
+assigned "sed -i s/^2$/two/ lines; $commit_all"
+echo "it is too early" >"$tmp/refusal"
+check "says why" "it is too early" "$("$assign" steer "$id" "hello" 2>&1)"
+check "nothing to say" "say what?" "$("$assign" steer "$id" " " 2>&1)"
+check "the commit is still there" "ready" "$("$assign" wait "$id" | jq -r .state)"
+"$assign" accept "$id" >/dev/null
+check "the file" two "$(sed -n 2p lines)"
+
 new_repo "turning a charter down changes no action"
 assigned "$change'" plan
 "$assign" drop "$id"
@@ -273,7 +321,7 @@ check "accept is refused" "there is no commit to accept" "$("$assign" accept "$i
 new_repo "dropping"
 assigned "sed -i s/^2$/two/ lines; $commit_all"
 check "one at a time" "repo already has an assignment: accept or drop it first" "$("$assign" start urn:uuid:2 . 2>&1)"
-check listed urn:uuid:1 "$("$assign" list | jq -r '.[].action')"
+check listed "urn:uuid:1 ready" "$("$assign" list | jq -r '.[] | .action + " " + .state')"
 "$assign" drop "$id"
 check "nothing left over" "[]" "$("$assign" list)$(git worktree list | tail -n +2)$(git for-each-ref refs/assign refs/heads/agent)$(git status --porcelain)"
 check "the action" "clearhead update action urn:uuid:1 --state not-started" "$(tail -n 1 "$LOG")"

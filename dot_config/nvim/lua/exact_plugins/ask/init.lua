@@ -3,7 +3,7 @@
 -- Edit changes this one file directly, as one undo step, and marks what it changed (edit.lua). One at a time per file,
 -- in as many files as you like; the statusline counts what is running and what is ready.
 -- Assign hands an action or a charter, with everything open under it, to an agent, which brings back one commit to read (assign.lua), read in one tab with
--- the log of how it was made (review.lua, log.lua).
+-- the log of how it was made (review.lua, log.lua), where you can also say something to the agent.
 --
 -- Keys and workflow: :help ask (doc/ask.txt)
 --
@@ -234,7 +234,11 @@ end
 
 local function turn_down(ask)
   local question = ask.state == "asking" and "Stop the agent and lose its work?" or "Turn this commit down and lose it?"
-  if not ask.settling and (ask.state == "failed" or vim.fn.confirm(question, "&Yes\n&No", 2) == 1) then
+  if
+    not ask.settling
+    and not ask.steering
+    and (ask.state == "failed" or vim.fn.confirm(question, "&Yes\n&No", 2) == 1)
+  then
     settle(ask, "drop")
   end
 end
@@ -251,7 +255,7 @@ local function accept(ask)
   if #unsaved > 0 then
     return vim.notify("Save these first: " .. table.concat(unsaved, ", "), vim.log.levels.WARN)
   end
-  if not ask.settling then
+  if not ask.settling and not ask.steering then
     settle(ask, "accept")
   end
 end
@@ -385,10 +389,45 @@ local function mark_action(ask, buf)
   label(ask, shown[ask.state], ask.state == "seen" and "AskSeen" or ask.state == "failed" and "DiagnosticWarn" or nil)
 end
 
+-- A file opens with its folds closed, and a closed fold hides the line and its mark. Folds are worked out a little after
+-- the file is shown, so this looks until it has opened one.
+local function reveal(ask, tries)
+  local row = rows(ask)
+  local opened = false
+  for _, win in ipairs(row and vim.fn.win_findbuf(ask.buf) or {}) do
+    api.nvim_win_call(win, function()
+      if vim.fn.foldclosed(row + 1) ~= -1 then
+        vim.cmd((row + 1) .. "foldopen!")
+        opened = true
+      end
+    end)
+  end
+  tries = tries or 10
+  if row and not opened and tries > 1 then
+    vim.defer_fn(function()
+      reveal(ask, tries - 1)
+    end, 100)
+  end
+end
+
+local function reveal_all(buf)
+  for _, ask in ipairs(asks) do
+    if ask.verb == "assign" and ask.buf == buf then
+      reveal(ask)
+    end
+  end
+end
+
 local function wait_for(ask)
+  local said = ask.said
+  ask.waiting = true
   assign.run({ "wait", ask.id }, ask.root, function(result)
-    if not vim.list_contains(asks, ask) then
+    ask.waiting = nil
+    if not vim.list_contains(asks, ask) or ask.steering then -- say() waits again when it has been told
       return
+    end
+    if said ~= ask.said then -- this may be how things were before you said something
+      return wait_for(ask)
     end
     local ok, reply = pcall(vim.json.decode, result.stdout)
     if ok and reply.state == "ready" then
@@ -396,6 +435,64 @@ local function wait_for(ask)
       return finish(ask)
     end
     finish(ask, ok and reply.note or vim.trim(result.stderr))
+  end)
+end
+
+-- Say something to an agent that works, or that has finished: it stops, reads it and goes on from where it was.
+local function say(ask, message)
+  if ask.settling or ask.steering then
+    return
+  end
+  ask.steering, ask.unsent = true, message
+  review.refresh(ask)
+  assign.run({ "steer", ask.id, message }, ask.root, function(result)
+    ask.steering = nil
+    if not vim.list_contains(asks, ask) then
+      return
+    end
+    if result.code == 0 then
+      ask.unsent, ask.said = nil, (ask.said or 0) + 1
+      ask.state, ask.commit, ask.subject, ask.note, ask.actions, ask.error = "asking", nil, nil, nil, nil, nil
+      label(ask, "… working")
+      review.goes_on(ask)
+      vim.cmd.redrawstatus({ bang = true })
+    else
+      vim.notify("It wasn't told: " .. vim.trim(result.stderr), vim.log.levels.WARN)
+      review.refresh(ask)
+    end
+    if ask.state == "asking" and not ask.waiting then
+      wait_for(ask)
+    end
+  end)
+end
+review.on_say = say
+
+-- Everything assigned and not kept or turned down yet, in this window's location list, each at its action.
+function M.list()
+  local win = api.nvim_get_current_win()
+  assign.run({ "list" }, nil, function(result)
+    local ok, listed = pcall(vim.json.decode, result.stdout, { luanil = { object = true } })
+    if result.code ~= 0 or not ok then
+      return vim.notify("Can't list what is assigned: " .. vim.trim(result.stderr), vim.log.levels.WARN)
+    end
+    if #listed == 0 then
+      return vim.notify("Nothing is assigned")
+    end
+    if not api.nvim_win_is_valid(win) then
+      return
+    end
+    local shown = { working = "… working", ready = "● 1 commit", failed = "✗ failed" }
+    local items = vim.tbl_map(function(one)
+      local place = assign.find(one.workspace, one.action) or {}
+      return {
+        filename = place.file,
+        lnum = place.row and place.row + 1 or nil,
+        text = ("%s  %s  (%s)"):format(shown[one.state], place.name or one.action, vim.fs.basename(one.repo)),
+      }
+    end, listed)
+    vim.fn.setloclist(win, {}, " ", { title = "Assigned", items = items })
+    api.nvim_set_current_win(win)
+    vim.cmd.lopen({ count = math.min(#items + 1, 10) })
   end)
 end
 
@@ -455,6 +552,7 @@ local function restore(buf)
         ask.root, ask.file, ask.question = root, file, assign.name(buf, row)
         table.insert(asks, ask)
         mark_action(ask, buf)
+        reveal(ask)
         wait_for(ask)
       end
     end
@@ -498,6 +596,14 @@ api.nvim_create_autocmd("BufWritePost", {
     end
   end,
 })
+api.nvim_create_autocmd("BufWinEnter", {
+  desc = "Open the folds around what is assigned",
+  group = group,
+  pattern = { "*.actions", "*/.clearhead/charters/*.md" },
+  callback = function(event)
+    reveal_all(event.buf)
+  end,
+})
 api.nvim_create_autocmd("BufReadPost", {
   desc = "Show which actions and charters are assigned",
   group = group,
@@ -507,6 +613,7 @@ api.nvim_create_autocmd("BufReadPost", {
   end,
 })
 vim.keymap.set("n", "<leader>d", M.assign, { desc = "[d]elegate this action or charter to an agent" })
+vim.keymap.set("n", "<leader>D", M.list, { desc = "List everything [D]elegated to an agent" })
 vim.keymap.set("n", "<leader>f", M.follow, { desc = "[f]ollow an answer, edit or assignment, or come back" })
 vim.keymap.set("n", "<leader>x", M.revert, { desc = "Take back this edit, or turn down this commit" })
 vim.keymap.set("n", "<leader>F", function()

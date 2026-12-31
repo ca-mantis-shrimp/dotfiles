@@ -6,6 +6,7 @@ local plugin = here .. "/dot_config/nvim/lua/exact_plugins/ask/"
 package.preload["plugins.ask.trail"] = loadfile(plugin .. "trail.lua")
 package.preload["plugins.ask.edit"] = loadfile(plugin .. "edit.lua")
 package.preload["plugins.ask.assign"] = loadfile(plugin .. "assign.lua")
+package.preload["plugins.ask.command"] = loadfile(plugin .. "command.lua")
 package.preload["plugins.ask.log"] = loadfile(plugin .. "log.lua")
 package.preload["plugins.ask.review"] = loadfile(plugin .. "review.lua")
 package.preload["plugins.ask"] = loadfile(plugin .. "init.lua")
@@ -350,7 +351,8 @@ put("bin/assign", {
   "list) cat assign.list ;;",
   "start) sed -i 's/^\\[ \\]/[-]/' x.actions; echo id1 ;;",
   'wait) while [ ! -s "assign.reply" ]; do sleep 0.02; done; cat assign.reply ;;',
-  'transcript) echo "$PWD/session.jsonl" ;;',
+  'sessions) cat assign.sessions 2>/dev/null || printf \'[{"path":"%s","said":null}]\' "$PWD/session.jsonl" ;;',
+  "steer) cat assign.refusal >&2; [ ! -s assign.refusal ] ;;",
   "accept) cat assign.refusal >&2; [ ! -s assign.refusal ] ;;",
   "esac",
 })
@@ -391,7 +393,8 @@ local function assigned(reply, listed)
   put("x.actions", { "[ ] Something else #01a2a1d2-0000-7000-8000-000000000000", "[ ] Do it =do-it !2 #" .. uuid })
   put("assign.list", { listed or "[]" })
   put("assign.log", {})
-  put("assign.refusal", {})
+  fn.writefile({}, root .. "/assign.refusal")
+  fn.delete(root .. "/assign.sessions")
   put("assign.reply", { reply })
   if reply == "" then
     fn.writefile({}, root .. "/assign.reply")
@@ -527,12 +530,15 @@ test("following a running agent shows its log as it grows, and the commit waits 
     agent({ type = "tool_use", id = "a", name = "Bash", input = { command = "cat f" } }),
     agent({ type = "tool_use", id = "b", name = "Read", input = { file_path = "/srv/job/1/work/g" } })
   )
-  shows("Read g")
+  shows("(2 commands)")
   session(result("b", "no such file", true), result("a", "one\n```\ntwo"))
   shows("no such file")
-  assert(folded():match("Looking at %*%*f%*%*%.||Then the rest%.||▸ `cat f`|▸ `Read g`$"), folded())
+  assert(folded():match("Looking at %*%*f%*%*%.||Then the rest%.||▸ Looked around  %(2 commands%)$"), folded())
+  vim.wo.foldlevel = 1
+  assert(folded():match("%(2 commands%)|  ▸ `cat f`|  ▸ Read g$"), folded())
+  vim.wo.foldlevel = 0
   local text = buffer()
-  assert(text:find("▸ `cat f`|````|one|```|two|````|▸ `Read g`|```|no such file|```", 1, true), text)
+  assert(text:find("▸ `cat f`|````|one|```|two|````|  ▸ Read g|```|no such file|```", 1, true), text)
   assert(not vim.bo.modifiable)
 
   -- At the end you stay at the end; anywhere else you stay where you are. A line half written waits for the rest.
@@ -543,6 +549,7 @@ test("following a running agent shows its log as it grows, and the commit waits 
   vim.wait(700)
   session(line:sub(41))
   shows("-one|+two")
+  assert(folded():match("▸ Changed f  %+1 −1$"), folded())
   assert(fn.line(".") == fn.line("$"))
   api.nvim_win_set_cursor(0, { 3, 0 })
   session(agent({ type = "text", text = "All done." }))
@@ -592,13 +599,166 @@ test("the log of a commit is there afterwards, also from pi, and closing the tab
   ask.follow()
   api.nvim_feedkeys("gl", "xm", false)
   shows("here")
-  assert(folded():match("▸ `ls`||I looked%.|") and not buffer():match("the brief"), folded())
+  assert(folded():match("▸ Looked around  %(1 command%)||I looked%.|") and not buffer():match("the brief"), folded())
   vim.cmd.tabclose()
   ask.follow()
   assert(#api.nvim_list_tabpages() == 2 and buffer():match("%+two"))
   ask.revert()
   assert(vim.wait(5000, function()
     return #api.nvim_list_tabpages() == 1 and mark_at(2) == nil
+  end, 10))
+end)
+
+-- What the log says beside a line: whether it went well.
+local function beside(pattern)
+  local namespace = api.nvim_get_namespaces()["ask-log"]
+  for _, mark in ipairs(api.nvim_buf_get_extmarks(0, namespace, 0, -1, { details = true })) do
+    if fn.getline(mark[2] + 1):match(pattern) and mark[4].virt_text then
+      return mark[4].virt_text[1][1]
+    end
+  end
+end
+
+test("the log says what each command was for, and claims a pass only where the command shows one", function()
+  assigned("")
+  fn.delete(root .. "/session.jsonl")
+  ask.assign()
+  assert(logged("wait id1"))
+  ask.follow()
+  local function run(id, command, description, output, failed)
+    session(
+      agent({ type = "tool_use", id = id, name = "Bash", input = { command = command, description = description } }),
+      result(id, output or "", failed)
+    )
+  end
+  run("a", "cd src && sed -n 1,20p a.rs 2>/dev/null", "Read the start", "fn main() {}")
+  run("b", "grep -n 'x; rm y > z' a.rs lib/b.rs | head", nil, "1:x")
+  run("c", "cargo test 2>&1", "Run the tests")
+  run("d", "cargo test | tail -5", "Run the tests, briefly", "test result: FAILED")
+  run("e", "set -o pipefail; scripts/gate.sh | tail", "Run the gate", "bad", true)
+  run("f", "cat a.rs > b.rs", "Copy a")
+  run("h", "sleep 5; pgrep -f gate.sh", "Wait for it")
+  run("i", "cd lib && timeout 60 sh scripts/gate.sh --fast", "Run it here")
+  run("g", "git log -3", "See what came before")
+  shows("See what came before")
+  vim.wait(500)
+  local lines = folded()
+  assert(
+    lines:find(
+      "▸ Looked around: a.rs, b.rs  (2 commands)|▸ Run the tests|▸ Run the tests, briefly|▸ Run the gate|▸ Copy a|▸ Wait for it|▸ Run it here|▸ Looked around",
+      1,
+      true
+    ),
+    lines
+  )
+  assert(buffer():find("```rust|fn main() {}", 1, true), "a file it printed has its own colours")
+  assert(buffer():find("```sh|cargo test 2>&1|```", 1, true), "the command is in the fold")
+  assert(
+    beside("Run the tests$") == "✓ passed"
+      and beside("briefly") == nil
+      and beside("Wait") == nil
+      and beside("here$") == "✓ passed"
+      and beside("gate$") == "✗ failed"
+  )
+  ask.follow()
+  ask.revert()
+  assert(vim.wait(5000, function()
+    return mark_at(2) == nil
+  end, 10))
+end)
+
+local function type_message(text)
+  api.nvim_feedkeys(api.nvim_replace_termcodes("i" .. text .. "<CR>", true, true, true), "xm", false)
+end
+
+test("you can say something to a running agent, and the log goes on below it", function()
+  assigned("")
+  fn.delete(root .. "/session.jsonl")
+  session(agent({ type = "text", text = "First idea." }))
+  ask.assign()
+  assert(logged("wait id1"))
+  ask.follow()
+  shows("First idea.")
+  put("assign.refusal", { "too early" })
+  type_message("only the LSP")
+  assert(logged("steer id1 only the LSP"))
+  assert(vim.wait(5000, function()
+    return notices[#notices]:match("too early") ~= nil
+  end, 10))
+  assert(#api.nvim_tabpage_list_wins(0) == 1 and vim.wo.winbar:match("working"), vim.wo.winbar)
+  fn.writefile({}, root .. "/assign.refusal")
+  put("second.jsonl", { vim.json.encode(agent({ type = "text", text = "Right, only that." })) })
+  put("assign.sessions", {
+    vim.json.encode({
+      { path = root .. "/session.jsonl", said = vim.NIL },
+      { path = root .. "/second.jsonl", said = "only the LSP" },
+    }),
+  })
+  type_message("") -- what you wrote is still there
+  shows("Right, only that.")
+  assert(buffer():find("First idea.|||> **You:** only the LSP|||Right, only that.", 1, true), buffer())
+  put("assign.reply", { ready })
+  assert(vim.wait(5000, function()
+    return vim.wo.winbar:match("finished") ~= nil
+  end, 10))
+end)
+
+test("asking for a change at the commit goes back to the log, and the next commit is a new one to read", function()
+  ask.follow()
+  assert(buffer():match("%+two") and vim.wo.winbar:match("ask for a change"))
+  fn.writefile({}, root .. "/assign.reply")
+  type_message("shorter")
+  assert(logged("steer id1 shorter"))
+  assert(vim.wait(5000, function()
+    return vim.wo.winbar:match("working") ~= nil
+  end, 10))
+  assert(buffer():match("First idea") and not buffer():match("%+two"))
+  ask.dismiss()
+  assert(logged("drop id1"))
+  assert(vim.wait(5000, function()
+    return #api.nvim_list_tabpages() == 1 and mark_at(2) == nil
+  end, 10))
+end)
+
+test("everything assigned is listed at its action, also in files that aren't open", function()
+  local listed = vim.json.encode({
+    { id = "id1", action = "urn:uuid:" .. uuid, workspace = root, repo = root .. "/code", state = "working" },
+    {
+      id = "id2",
+      action = "urn:uuid:01a2a1d2-0000-7000-8000-00000000000f",
+      workspace = root,
+      repo = "/r/other",
+      state = "ready",
+    },
+  })
+  assigned("", "[]")
+  fn.mkdir(root .. "/.clearhead/charters", "p")
+  fn.delete(root .. "/.clearhead/charters/plan.md")
+  put(
+    ".clearhead/charters/next.actions",
+    { "[ ] Waits <" .. uuid .. " #01a2a1d2-0000-7000-8000-000000000001", "  >[-] Listed =l #" .. uuid }
+  )
+  put("assign.list", { listed })
+  ask.list()
+  assert(vim.wait(5000, function()
+    return vim.bo.buftype == "quickfix"
+  end, 10))
+  local items = fn.getloclist(0)
+  assert(#items == 2 and items[1].lnum == 2 and items[1].text == "… working  Listed  (code)", vim.inspect(items))
+  assert(items[2].text:match("● 1 commit.*%(other%)"), "one that can't be found is still listed")
+  vim.cmd("ll 1")
+  assert(at() == "next.actions:2", at())
+  vim.cmd.lclose()
+  until_mark("… working") -- and there you can follow it, or stop it
+  put("assign.list", { "[]" })
+  ask.revert()
+  assert(vim.wait(5000, function()
+    return mark_at(2) == nil
+  end, 10))
+  put("assign.list", { "[]" })
+  ask.list()
+  assert(vim.wait(5000, function()
+    return notices[#notices] == "Nothing is assigned"
   end, 10))
 end)
 
@@ -625,6 +785,36 @@ test("a charter is assigned from its document, and its mark sits on the title", 
   vim.cmd("silent edit " .. root .. "/notes.md")
   ask.assign()
   assert(notices[#notices]:match("needs an action"), "only a charter's own document counts")
+end)
+
+test("an assigned action isn't hidden in a fold when its file is opened again", function()
+  assigned("")
+  ask.assign()
+  until_mark("… working")
+  local folding = api.nvim_create_autocmd("BufWinEnter", {
+    pattern = "*.actions",
+    callback = vim.schedule_wrap(function()
+      vim.wo.foldmethod, vim.wo.foldexpr, vim.wo.foldlevel = "expr", "1", 0
+    end),
+  })
+  for _, leave in ipairs({ "enew", "bdelete", "bwipeout" }) do
+    vim.cmd(leave)
+    vim.cmd.edit(root .. "/x.actions")
+    assert(
+      vim.wait(2000, function()
+        return vim.wo.foldmethod == "expr" and fn.foldclosed(2) == -1
+      end, 10),
+      leave
+    )
+    until_mark("… working")
+  end
+  api.nvim_del_autocmd(folding)
+  vim.wo.foldmethod = "manual"
+  api.nvim_win_set_cursor(0, { 2, 0 })
+  ask.revert()
+  assert(vim.wait(5000, function()
+    return mark_at(2) == nil
+  end, 10))
 end)
 
 test("a running agent can be stopped from its log", function()

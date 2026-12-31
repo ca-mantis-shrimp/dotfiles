@@ -7,10 +7,13 @@
 #                                  "actions": [{"id", "name", "depth", "done"}]} or
 #                                  {"state": "failed", "note": "..."}. The note is the agent's closing report
 #   assign watch <id>              follow the agent live, in a terminal
-#   assign transcript <id>         where its session is written, as JSON lines (Neovim shows this one)
+#   assign steer <id> <message>    stop it, say this, and let it go on; also when it had finished
+#   assign transcript <id>         where its latest session is written, as JSON lines
+#   assign sessions <id>           where all of them are, in order, as JSON: [{path, said}], where said is the message
+#                                  that session began with (Neovim shows these)
 #   assign accept <id>             put the change on your branch as one commit, and complete what it finished
 #   assign drop <id>               stop it if it runs, and forget it
-#   assign list                    everything not accepted or dropped yet, as JSON
+#   assign list                    everything not accepted or dropped yet, as JSON, with its state: working, ready or failed
 #
 # The agent starts from your files as they are on disk, uncommitted work included, and works in an agent-sandbox
 # workspace, never in your checkout. Accepting is all or nothing: uncommitted and staged work stays as it was, and if
@@ -95,6 +98,10 @@ Work through the open actions, each after the ones it waits for (<). Leave an ac
 repository or a person (+human), or can't be done without guessing, and say which and why in the closing report. Stop
 while the change is still small enough to read in one sitting. If nothing can be done, commit nothing.
 
+Someone may follow along in a log with one line for each command, and stop you to say something. So give every command
+a description of what it is for, change files with your edit tool, where the log shows the difference, and run each
+check as a command of its own that fails when the check does (no pipe, or set -o pipefail).
+
 Someone reads the result as one commit without having watched you, so finish with a single commit whose message says what
 changes for a user, what you checked and what you didn't. Leave .clearhead/ alone. End the message with one line for each
 action that is now finished, whole and checked, also when it turned out to be done before you started:
@@ -126,9 +133,18 @@ finished() { # <message>
         | $one + {done: ($alone or all($one, $under[]; .id | IN($named[])))}]'
 }
 
-# Whatever the agent committed becomes one commit on the files it started from.
+# Whatever the agent committed becomes one commit on the files it started from. Being told something starts another
+# session, and then what the one before it left isn't the result: look again.
 collect() {
-  local branch=agent/${run%/*} work session note message commit
+  collected=
+  while [ -z "$collected" ]; do
+    collect_session
+    run=$(jq -r .run "$dir/meta.json")
+  done
+}
+
+collect_session() {
+  local branch=agent/${run%/*} work session note message commit=
   work=$dir/$(basename "$repo")
   agent-result "$run" --wait >"$dir/result.json" || true
   session=$(jq -r 'if .state == "finished" and .ok then "ok" else .outcome // .state // "unknown" end' "$dir/result.json")
@@ -139,14 +155,19 @@ collect() {
     message=$(git -C "$repo" log --reverse --format=%B "$base..$branch" |
       git interpret-trailers --if-exists doNothing --trailer "Intent: $action")
     commit=$(git -C "$repo" commit-tree "$branch^{tree}" -p "$base" -m "$message")
-    git -C "$repo" update-ref "$ref" "$commit"
     jq -n --arg commit "$commit" --arg subject "$(git -C "$repo" show -s --format=%s "$commit")" \
       --argjson actions "$(finished "$message")" '{state: "ready"} + $ARGS.named' >"$dir/done.tmp"
   else
     [ "$session" = ok ] || note="the session ended with: $session. $note"
     jq -n --arg note "${note:-it finished without changing anything}" '{state: "failed"} + $ARGS.named' >"$dir/done.tmp"
   fi
-  mv "$dir/done.tmp" "$dir/done.json"
+  until mkdir "$dir/steering" 2>/dev/null; do sleep 0.2; done
+  if [ "$run" = "$(jq -r .run "$dir/meta.json")" ]; then
+    [ -z "$commit" ] || git -C "$repo" update-ref "$ref" "$commit"
+    mv "$dir/done.tmp" "$dir/done.json"
+    collected=1
+  fi
+  rmdir "$dir/steering"
 }
 
 wait_for() {
@@ -155,6 +176,32 @@ wait_for() {
   flock 9 # two editors may wait for the same one
   [ -f "$dir/done.json" ] || collect
   jq -c --slurpfile result "$dir/result.json" '{note: ($result[0].closing // "")} + .' "$dir/done.json"
+}
+
+# Say something to the agent. What it had worked out stays: this is the next message in the same conversation.
+steer() {
+  local message=${2-} next
+  load "$1"
+  [ -n "${message//[[:space:]]/}" ] || fail "say what?"
+  # Held by whoever decides what the result is: this, or collecting it.
+  mkdir "$dir/steering" 2>/dev/null || fail "it is already being told something"
+  trap 'rmdir "$dir/steering"' EXIT
+  next=$(agent-run --in "${run%/*}" --continue --prompt "$message
+
+(This was said by the person you work for, reading along. A command that was running may have been cut off, so check
+how things stand. Then go on with the task with this in mind. The rest still holds: finish with a single commit, so
+amend the one you made, if any, message and Completes: lines included.)" 2>"$dir/steer.log") ||
+    fail "$(tail -n 1 "$dir/steer.log" | sed 's/^agent-run > //')"
+  jq --arg run "$next" --arg message "$message" '.run = $run | .said += [$message]' "$dir/meta.json" >"$dir/meta.tmp"
+  rm -f "$dir/done.json"
+  git -C "$repo" update-ref -d "$ref"
+  mv "$dir/meta.tmp" "$dir/meta.json"
+}
+
+sessions() {
+  load "$1"
+  jq -c --arg at "${AGENT_RUNS:-/var/lib/agent-runs}/${run%/*}/transcripts" \
+    '[null, .said[]?] | to_entries | map({path: "\($at)/\(.key + 1).jsonl", said: .value})' "$dir/meta.json"
 }
 
 # The change from the files the agent had to its commit, made on <tree> instead. Prints the new tree.
@@ -219,7 +266,8 @@ drop() {
 
 list() {
   for meta in "$state"/*/meta.json; do
-    [ ! -f "$meta" ] || cat "$meta"
+    [ ! -f "$meta" ] || jq -c --arg state "$(jq -r .state "${meta%/*}/done.json" 2>/dev/null)" \
+      '. + {state: (if $state == "" then "working" else $state end)}' "$meta"
   done | jq -cs .
 }
 
@@ -227,7 +275,9 @@ case ${1-} in
 start) start "${@:2}" ;;
 wait) wait_for "${2-}" ;;
 watch) load "${2-}" && exec agent-follow "${run%/*}" ;;
+steer) steer "${2-}" "${3-}" ;;
 transcript) load "${2-}" && echo "${AGENT_RUNS:-/var/lib/agent-runs}/${run%/*}/transcripts/${run#*/}.jsonl" ;;
+sessions) sessions "${2-}" ;;
 accept) accept "${2-}" ;;
 drop) drop "${2-}" ;;
 list) list ;;

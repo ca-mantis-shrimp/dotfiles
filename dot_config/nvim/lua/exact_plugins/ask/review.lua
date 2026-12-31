@@ -6,6 +6,9 @@ local api = vim.api
 local M = {}
 local open -- { tab, from, win, ask, view, log, diff }, where log and diff are buffers made when first shown
 
+-- What to do with something you say to the agent: function(ask, message). Set by init.lua.
+M.on_say = nil
+
 -- What you are looking at, if you are in the tab: the assignment, and "log" or "diff".
 function M.here()
   if open and api.nvim_get_current_tabpage() == open.tab then
@@ -52,14 +55,19 @@ api.nvim_create_autocmd("TabClosed", {
 -- The keys that matter now. The log never leaves by itself: when the agent finishes, this line says so.
 local function bar()
   local ask, text = open.ask, nil
-  if open.view == "diff" then
-    text = "<leader>F keep it   <leader>x turn it down   gl how it got here   <leader>f decide later"
+  if ask.steering then
+    text = "… telling it"
+  elseif open.view == "diff" then
+    text =
+      "<leader>F keep it   i ask for a change   <leader>x turn it down   gl how it got here   <leader>f decide later"
   elseif ask.commit then
     text = "● finished   <leader>f read the commit"
   elseif ask.state == "failed" then
-    text = "✗ " .. vim.split(ask.error, "\n")[1] .. "   <leader>x let it go   <leader>f come back"
+    text = "✗ "
+      .. vim.split(ask.error, "\n")[1]
+      .. "   i say how to go on   <leader>x let it go   <leader>f come back"
   else
-    text = "… working   <leader>x stop it   <leader>f come back"
+    text = "… working   i say something   <leader>x stop it   <leader>f come back"
   end
   vim.wo[open.win][0].winbar = " " .. text:gsub("%%", "%%%%")
 end
@@ -129,6 +137,74 @@ local function flip()
   end
 end
 
+-- A small window at the bottom for what you want to say. <CR> sends it; leaving the window drops it.
+local function write()
+  local ask = M.here()
+  if not ask or ask.steering then
+    return
+  end
+  local buf = api.nvim_create_buf(false, true)
+  vim.bo[buf].bufhidden = "wipe"
+  api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(ask.unsent or "", "\n", { plain = true }))
+  local win = api.nvim_open_win(buf, true, { split = "below", win = open.win, height = 4 })
+  vim.wo[win][0].winbar = " Say to the agent   <CR> send   <C-j> new line   q never mind"
+  vim.wo[win][0].winfixheight = true
+  vim.wo[win][0].wrap = true
+  local function leave()
+    vim.cmd.stopinsert()
+    if api.nvim_win_is_valid(win) then
+      api.nvim_win_close(win, true)
+    end
+  end
+  local function send()
+    local message = vim.trim(table.concat(api.nvim_buf_get_lines(buf, 0, -1, false), "\n"))
+    leave()
+    if message ~= "" then
+      M.on_say(ask, message)
+    end
+  end
+  vim.keymap.set({ "n", "i" }, "<CR>", send, { buffer = buf, desc = "Send" })
+  vim.keymap.set("i", "<C-j>", "<C-v><NL>", { buffer = buf, desc = "New line" })
+  vim.keymap.set("n", "q", leave, { buffer = buf, desc = "Never mind" })
+  api.nvim_create_autocmd("WinLeave", { buffer = buf, once = true, callback = vim.schedule_wrap(leave) })
+  vim.cmd("startinsert!")
+end
+
+local function load_sessions(ask, buf)
+  assign.run({ "sessions", ask.id }, ask.root, function(result)
+    local ok, sessions = pcall(vim.json.decode, result.stdout, { luanil = { object = true } })
+    if result.code == 0 and ok then
+      log.set_sessions(buf, sessions)
+    end
+  end)
+end
+
+-- It was told something and goes on: back to the log, and the commit you were reading isn't the one any more.
+function M.goes_on(ask)
+  if not open or open.ask ~= ask then
+    return
+  end
+  local diff = open.diff
+  open.diff = nil
+  if open.view == "diff" and api.nvim_win_is_valid(open.win) then
+    open.view = "log"
+    if open.log then
+      api.nvim_win_set_buf(open.win, open.log)
+      log.show(open.win)
+    elseif M.here() then
+      M.open(ask, "log")
+    end
+  end
+  if diff and api.nvim_buf_is_valid(diff) then
+    api.nvim_buf_delete(diff, { force = true })
+  end
+  if open.log then
+    api.nvim_win_set_cursor(open.win, { api.nvim_buf_line_count(open.log), 0 })
+    load_sessions(ask, open.log)
+  end
+  bar()
+end
+
 -- Shows one side of it, making the tab and the buffer when they aren't there yet. False when it can't be read.
 function M.open(ask, view)
   if open and open.ask ~= ask then
@@ -142,6 +218,7 @@ function M.open(ask, view)
       return false
     end
     vim.keymap.set("n", "gl", flip, { buffer = buf, desc = "Flip between the commit and the log" })
+    vim.keymap.set("n", "i", write, { buffer = buf, desc = "Say something to the agent" })
   end
   if not open then
     local from = api.nvim_get_current_win()
@@ -163,11 +240,7 @@ function M.open(ask, view)
     log.show(open.win)
   end
   if view == "log" and new then
-    assign.run({ "transcript", ask.id }, ask.root, function(result)
-      if result.code == 0 then
-        log.set_path(buf, vim.trim(result.stdout))
-      end
-    end)
+    load_sessions(ask, buf)
   end
   bar()
   return true

@@ -35,9 +35,8 @@ end
 
 -- The line of an action, found by its id, because lines move and the file is rewritten when a state changes. For a
 -- charter it is the title.
-function M.row(buf, target)
+local function row_in(lines, target)
   local id = target:match("[%x-]+$")
-  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
   local charter = charter_id(lines) == id
   for number, line in ipairs(lines) do
     if charter and line:match("^# ") or line:find("#" .. id, 1, true) then
@@ -47,12 +46,33 @@ function M.row(buf, target)
   return charter and 0 or nil
 end
 
-function M.name(buf, row)
-  local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ""
+function M.row(buf, target)
+  return row_in(vim.api.nvim_buf_get_lines(buf, 0, -1, false), target)
+end
+
+local function name_in(line)
   if line:match("^# ") then
     return vim.trim(line:sub(3))
   end
   return vim.trim((line:gsub("^[%s>]*%[.%]%s*", ""):gsub("%s+[=$!+*@%^#%%<].*$", "")))
+end
+
+function M.name(buf, row)
+  return name_in(vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or "")
+end
+
+-- Where an assigned action or charter is written down, in a workspace whose files may not be open.
+function M.find(workspace, target)
+  local command = { "grep", "-rlF", "--include=*.actions", "--include=*.md", target:match("[%x-]+$"), ".clearhead" }
+  local started, job = pcall(vim.system, command, { cwd = workspace, text = true })
+  for path in (started and job:wait().stdout or ""):gmatch("[^\n]+") do
+    local file = vim.fs.joinpath(workspace, path)
+    local lines = vim.fn.readfile(file)
+    local row = row_in(lines, target)
+    if row then
+      return { file = file, row = row, name = name_in(lines[row + 1]) }
+    end
+  end
 end
 
 -- One repository per assignment. A project that holds others asks which.
