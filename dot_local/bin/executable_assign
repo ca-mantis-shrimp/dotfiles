@@ -3,8 +3,10 @@
 #
 #   assign start <action> <repo>   hand it over; prints an id. Run it in the action's workspace.
 #   assign wait <id>               block until there is something to read; prints JSON:
-#                                  {"state": "ready", "commit": "...", "subject": "..."} or {"state": "failed", "note": "..."}
-#   assign watch <id>              follow the agent live
+#                                  {"state": "ready", "commit": "...", "subject": "...", "note": "..."} or
+#                                  {"state": "failed", "note": "..."}. The note is the agent's closing report
+#   assign watch <id>              follow the agent live, in a terminal
+#   assign transcript <id>         where its session is written, as JSON lines (Neovim shows this one)
 #   assign accept <id>             put the change on your branch as one commit, and complete the action
 #   assign drop <id>               stop it if it runs, and forget it
 #   assign list                    everything not accepted or dropped yet, as JSON
@@ -108,7 +110,7 @@ wait_for() {
   exec 9>"$dir/lock"
   flock 9 # two editors may wait for the same one
   [ -f "$dir/done.json" ] || collect
-  jq -c . "$dir/done.json"
+  jq -c --slurpfile result "$dir/result.json" '{note: ($result[0].closing // "")} + .' "$dir/done.json"
 }
 
 # The change from the files the agent had to its commit, made on <tree> instead. Prints the new tree.
@@ -176,6 +178,7 @@ case ${1-} in
 start) start "${@:2}" ;;
 wait) wait_for "${2-}" ;;
 watch) load "${2-}" && exec agent-follow "${run%/*}" ;;
+transcript) load "${2-}" && echo "${AGENT_RUNS:-/var/lib/agent-runs}/${run%/*}/transcripts/${run#*/}.jsonl" ;;
 accept) accept "${2-}" ;;
 drop) drop "${2-}" ;;
 list) list ;;

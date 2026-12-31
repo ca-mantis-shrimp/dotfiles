@@ -2,7 +2,8 @@
 -- Ask answers with places to look: a mark waits where you asked, and nothing opens until you follow it (trail.lua).
 -- Edit changes this one file directly, as one undo step, and marks what it changed (edit.lua). One at a time per file,
 -- in as many files as you like; the statusline counts what is running and what is ready.
--- Assign hands the action under the cursor to an agent, which brings back one commit to read (assign.lua, commit.lua).
+-- Assign hands the action under the cursor to an agent, which brings back one commit to read (assign.lua), read in one tab with
+-- the log of how it was made (review.lua, log.lua).
 --
 -- Keys and workflow: :help ask (doc/ask.txt)
 --
@@ -11,7 +12,7 @@
 local trail = require("plugins.ask.trail")
 local edit = require("plugins.ask.edit")
 local assign = require("plugins.ask.assign")
-local commit = require("plugins.ask.commit")
+local review = require("plugins.ask.review")
 local api = vim.api
 local ns = api.nvim_create_namespace("ask")
 local M = { command = { "ask-about", "claude" }, timeout = 5 * 60 * 1000 }
@@ -88,6 +89,7 @@ local function finish(ask, failure)
   else
     label(ask, "● " .. count(ask))
   end
+  review.refresh(ask)
   vim.cmd.redrawstatus({ bang = true })
   api.nvim_exec_autocmds("User", { pattern = "AskAnswered", data = { state = ask.state } })
 end
@@ -200,7 +202,7 @@ end
 
 -- What you are reading in a tab of its own, if you are.
 local function reading()
-  return (trail.is_here() or commit.is_here()) and following or nil
+  return review.here() or trail.is_here() and following or nil
 end
 
 local function reload()
@@ -215,8 +217,8 @@ local function settle(ask, decision)
     if result.code ~= 0 then
       return vim.notify(("Couldn't %s it: %s"):format(decision, vim.trim(result.stderr)), vim.log.levels.WARN)
     end
-    if ask == following then
-      commit.close()
+    if ask == review.here() then
+      review.close()
     end
     ask.settled = true
     M.dismiss(ask)
@@ -238,7 +240,8 @@ local function turn_down(ask)
 end
 
 local function accept(ask)
-  if ask ~= following or not commit.is_here() then
+  local shown, view = review.here()
+  if ask ~= shown or view ~= "diff" then
     return vim.notify("Read it first: <leader>f")
   end
   local unsaved = assign.unsaved(ask.repo, ask.commit)
@@ -278,7 +281,7 @@ end
 
 function M.revert()
   local ask = reading() or under_cursor()
-  if ask and ask.commit then
+  if ask and ask.id then
     return turn_down(ask)
   end
   if not ask or not ask.changes then
@@ -290,9 +293,20 @@ function M.revert()
   M.dismiss(ask)
 end
 
+-- Its log, while it works or when it failed, or its commit.
+local function show(ask, view)
+  if review.open(ask, view) and view == "diff" then
+    ask.state = "seen"
+    label(ask, "○ " .. count(ask), "AskSeen")
+  end
+end
+
 local function visit(ask)
   if not ask then
     return
+  end
+  if ask.id then
+    return show(ask, ask.commit and "diff" or "log")
   end
   if ask.state == "failed" then
     vim.notify(("%s failed: %s\n%s"):format(ask.verb, ask.question, ask.error), vim.log.levels.WARN)
@@ -306,12 +320,7 @@ local function visit(ask)
     end
   end
   local first = rows(ask)
-  if ask.commit then
-    if not commit.open(ask.repo, ask.commit) then
-      return
-    end
-    following = ask
-  elseif trail.open(ask.root, ask.question, first and { bufnr = ask.buf, lnum = first + 1 }, ask.stops) then
+  if trail.open(ask.root, ask.question, first and { bufnr = ask.buf, lnum = first + 1 }, ask.stops) then
     following = ask
   end
   ask.state = "seen"
@@ -322,14 +331,14 @@ function M.follow()
   if trail.is_here() then
     return trail.close()
   end
-  if commit.is_here() then
-    return commit.close()
+  local reviewed, view = review.here()
+  if reviewed and view == "log" and reviewed.commit then
+    return show(reviewed, "diff")
+  elseif reviewed then
+    return review.close()
   end
   local here = under_cursor()
-  if here and here.id and here.state == "asking" then
-    return assign.watch(here.id)
-  end
-  if here and here.state ~= "asking" then
+  if here and (here.id or here.state ~= "asking") then
     return visit(here)
   end
   local waiting = vim.tbl_filter(function(ask)
@@ -383,7 +392,7 @@ local function wait_for(ask)
     end
     local ok, reply = pcall(vim.json.decode, result.stdout)
     if ok and reply.state == "ready" then
-      ask.commit, ask.subject = reply.commit, reply.subject
+      ask.commit, ask.subject, ask.note = reply.commit, reply.subject, reply.note
       return finish(ask)
     end
     finish(ask, ok and reply.note or vim.trim(result.stderr))
@@ -498,7 +507,7 @@ api.nvim_create_autocmd("BufReadPost", {
   end,
 })
 vim.keymap.set("n", "<leader>d", M.assign, { desc = "[d]elegate this action to an agent" })
-vim.keymap.set("n", "<leader>f", M.follow, { desc = "[f]ollow an answer, edit or commit, or come back" })
+vim.keymap.set("n", "<leader>f", M.follow, { desc = "[f]ollow an answer, edit or assignment, or come back" })
 vim.keymap.set("n", "<leader>x", M.revert, { desc = "Take back this edit, or turn down this commit" })
 vim.keymap.set("n", "<leader>F", function()
   M.dismiss()

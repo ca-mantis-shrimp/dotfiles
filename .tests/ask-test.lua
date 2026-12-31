@@ -6,7 +6,8 @@ local plugin = here .. "/dot_config/nvim/lua/exact_plugins/ask/"
 package.preload["plugins.ask.trail"] = loadfile(plugin .. "trail.lua")
 package.preload["plugins.ask.edit"] = loadfile(plugin .. "edit.lua")
 package.preload["plugins.ask.assign"] = loadfile(plugin .. "assign.lua")
-package.preload["plugins.ask.commit"] = loadfile(plugin .. "commit.lua")
+package.preload["plugins.ask.log"] = loadfile(plugin .. "log.lua")
+package.preload["plugins.ask.review"] = loadfile(plugin .. "review.lua")
 package.preload["plugins.ask"] = loadfile(plugin .. "init.lua")
 vim.g.mapleader = " "
 vim.o.swapfile = false
@@ -349,26 +350,25 @@ put("bin/assign", {
   "list) cat assign.list ;;",
   "start) sed -i 's/^\\[ \\]/[-]/' x.actions; echo id1 ;;",
   'wait) while [ ! -s "assign.reply" ]; do sleep 0.02; done; cat assign.reply ;;',
+  'transcript) echo "$PWD/session.jsonl" ;;',
   "accept) cat assign.refusal >&2; [ ! -s assign.refusal ] ;;",
   "esac",
 })
 fn.setfperm(root .. "/bin/assign", "rwx------")
 assigning.command = { root .. "/bin/assign" }
 local git = vim
-  .system(
-    {
-      "sh",
-      "-c",
-      [[
+  .system({
+    "sh",
+    "-c",
+    [[
   mkdir code && cd code && git init -q . && echo one >f && git add f &&
   git -c user.name=t -c user.email=t@t commit -qm first && echo two >f &&
   git -c user.name=t -c user.email=t@t commit -qam 'feat: two' && git rev-parse HEAD]],
-    },
-    { cwd = root, text = true }
-  )
+  }, { cwd = root, text = true })
   :wait()
 local made = vim.trim(git.stdout)
-local ready = vim.json.encode({ state = "ready", commit = made, subject = "feat: two" })
+local ready =
+  vim.json.encode({ state = "ready", commit = made, subject = "feat: two", note = "I couldn't run the tests" })
 
 put(".gitmodules", { '[submodule "code"]', "  path = code" })
 local select = vim.ui.select
@@ -427,7 +427,9 @@ test("an assigned action keeps its mark while its file is rewritten, and ends in
   assert(notices[#notices]:match("Read it first"), "a commit isn't kept unread")
   ask.follow()
   local text = buffer()
-  assert(#api.nvim_list_tabpages() == 2 and text:match("^feat: two") and text:match("%+two"), text)
+  local report, message, change =
+    text:find("I couldn't run the tests", 1, true), text:find("feat: two"), text:find("%+two")
+  assert(#api.nvim_list_tabpages() == 2 and report < message and message < change, text)
   ask.follow()
   assert(#api.nvim_list_tabpages() == 1 and mark_at(2) == "○ 1 commit")
 end)
@@ -474,12 +476,145 @@ test("turning a commit down asks first", function()
   end, 10))
 end)
 
-test("a failed assignment says why, and lets go", function()
-  assigned(vim.json.encode({ state = "failed", note = "it needs another repository" }))
+-- A session as Claude writes it: what it says, one command that works and one that fails, and an edit.
+local function session(...)
+  local file = assert(io.open(root .. "/session.jsonl", "a"))
+  for _, event in ipairs({ ... }) do
+    file:write(type(event) == "string" and event or vim.json.encode(event) .. "\n")
+  end
+  file:close()
+end
+local function agent(part)
+  return { type = "assistant", message = { role = "assistant", content = { part } } }
+end
+local function result(id, content, failed)
+  local part = { type = "tool_result", tool_use_id = id, content = content, is_error = failed }
+  return { type = "user", message = { role = "user", content = { part } } }
+end
+local function shows(want)
+  local ok = vim.wait(5000, function()
+    return buffer():find(want, 1, true) ~= nil
+  end, 10)
+  assert(ok, "wanted " .. want .. " in " .. buffer())
+end
+local function folded()
+  local lines, line = {}, 1
+  while line <= fn.line("$") do
+    table.insert(lines, fn.getline(line))
+    line = math.max(line, fn.foldclosedend(line)) + 1
+  end
+  return table.concat(lines, "|")
+end
+
+test("following a running agent shows its log as it grows, and the commit waits for you to ask", function()
+  assigned("")
+  fn.delete(root .. "/session.jsonl")
+  ask.assign()
+  assert(logged("wait id1"))
+  ask.follow()
+  assert(#api.nvim_list_tabpages() == 2 and vim.wo.winbar:match("working"), vim.wo.winbar)
+  session(
+    agent({ type = "text", text = "Looking at **f**.\n\nThen the rest." }),
+    agent({ type = "tool_use", id = "a", name = "Bash", input = { command = "cat f" } }),
+    agent({ type = "tool_use", id = "b", name = "Read", input = { file_path = "/srv/job/1/work/g" } })
+  )
+  shows("Read g")
+  session(result("b", "no such file", true), result("a", "one\n```\ntwo"))
+  shows("no such file")
+  assert(folded():match("Looking at %*%*f%*%*%.||Then the rest%.||▸ `cat f`|▸ `Read g`$"), folded())
+  local text = buffer()
+  assert(text:find("▸ `cat f`|````|one|```|two|````|▸ `Read g`|```|no such file|```", 1, true), text)
+  assert(not vim.bo.modifiable)
+
+  -- At the end you stay at the end; anywhere else you stay where you are. A line half written waits for the rest.
+  api.nvim_win_set_cursor(0, { fn.line("$"), 0 })
+  local edited = { file_path = "/srv/job/1/work/f", old_string = "one", new_string = "two" }
+  local line = vim.json.encode(agent({ type = "tool_use", id = "c", name = "Edit", input = edited })) .. "\n"
+  session(line:sub(1, 40))
+  vim.wait(700)
+  session(line:sub(41))
+  shows("-one|+two")
+  assert(fn.line(".") == fn.line("$"))
+  api.nvim_win_set_cursor(0, { 3, 0 })
+  session(agent({ type = "text", text = "All done." }))
+  shows("All done.")
+  assert(fn.line(".") == 3)
+
+  put("assign.reply", { ready })
+  assert(vim.wait(5000, function()
+    return vim.wo.winbar:match("finished") ~= nil
+  end, 10))
+  assert(buffer():match("All done"), "still the log")
+  ask.dismiss()
+  assert(notices[#notices]:match("Read it first"), "you decide at the commit")
+  ask.follow()
+  assert(#api.nvim_list_tabpages() == 2 and buffer():match("%+two") and vim.wo.winbar:match("keep it"))
+  assert(vim.wo.foldmethod ~= "expr" or not vim.wo.foldexpr:match("ask.log"), "the log's folds stay with the log")
+  api.nvim_feedkeys("gl", "xm", false)
+  assert(buffer():match("All done") and fn.line(".") == 3, "back in the log, where you were")
+  api.nvim_feedkeys("gl", "xm", false)
+  assert(buffer():match("%+two"))
+  ask.follow()
+  assert(#api.nvim_list_tabpages() == 1 and mark_at(2) == "○ 1 commit")
+  for _, buf in ipairs(api.nvim_list_bufs()) do
+    assert(not api.nvim_buf_get_name(buf):match("^assign:"), "nothing left behind")
+  end
+  ask.revert()
+  assert(vim.wait(5000, function()
+    return mark_at(2) == nil
+  end, 10))
+end)
+
+test("the log of a commit is there afterwards, also from pi, and closing the tab by hand is fine", function()
+  assigned(ready)
+  fn.delete(root .. "/session.jsonl")
+  local function pi(message)
+    return { type = "message_end", message = message }
+  end
+  local asked = { type = "toolCall", id = "p", name = "bash", arguments = { command = "cd src; ls\npwd" } }
+  local content = { { type = "text", text = "here" } }
+  session(
+    pi({ role = "user", content = { { type = "text", text = "the brief" } } }),
+    pi({ role = "assistant", content = { asked, { type = "text", text = "I looked." } } }),
+    pi({ role = "toolResult", toolCallId = "p", content = content, isError = false })
+  )
+  ask.assign()
+  until_mark("● 1 commit")
+  ask.follow()
+  api.nvim_feedkeys("gl", "xm", false)
+  shows("here")
+  assert(folded():match("▸ `ls`||I looked%.|") and not buffer():match("the brief"), folded())
+  vim.cmd.tabclose()
+  ask.follow()
+  assert(#api.nvim_list_tabpages() == 2 and buffer():match("%+two"))
+  ask.revert()
+  assert(vim.wait(5000, function()
+    return #api.nvim_list_tabpages() == 1 and mark_at(2) == nil
+  end, 10))
+end)
+
+test("a running agent can be stopped from its log", function()
+  assigned("")
+  ask.assign()
+  assert(logged("wait id1"))
+  ask.follow()
+  ask.revert()
+  assert(logged("drop id1"))
+  assert(vim.wait(5000, function()
+    return #api.nvim_list_tabpages() == 1 and mark_at(2) == nil
+  end, 10))
+end)
+
+test("a failed assignment shows its log and why, until you let it go", function()
+  assigned(vim.json.encode({ state = "failed", note = "it needs another repository, 100% sure" }))
   ask.assign()
   until_mark("✗ assign failed")
   ask.follow()
-  assert(notices[#notices]:match("another repository") and logged("drop id1"))
+  assert(vim.wo.winbar:match("another repository, 100%%%% sure") and buffer():match("^# Do it"), vim.wo.winbar)
+  ask.follow()
+  assert(#api.nvim_list_tabpages() == 1 and mark_at(2) == "✗ assign failed")
+  ask.revert()
+  assert(logged("drop id1"))
   assert(vim.wait(5000, function()
     return mark_at(2) == nil
   end, 10))

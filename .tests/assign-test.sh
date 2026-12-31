@@ -69,6 +69,8 @@ refused() { # <words in the reason>
 new_repo "a clean checkout"
 assigned "sed -i s/^2$/two/ lines; $commit_all"
 check state ready "$(jq -r .state <<<"$reply")"
+check "its closing report comes with it" "my report" "$(jq -r .note <<<"$reply")"
+check "where its session is written" /runs/ws/transcripts/1.jsonl "$(AGENT_RUNS=/runs "$assign" transcript "$id")"
 check "your checkout waits untouched" "" "$(git status --porcelain)"
 check "the line is unchanged until accepted" 2 "$(sed -n 2p lines)"
 "$assign" accept "$id" >/dev/null

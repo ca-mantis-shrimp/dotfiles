@@ -63,10 +63,4 @@ function M.unsaved(repo, commit)
   return unsaved
 end
 
--- Watch it work, in a tab of its own. Closing the tab doesn't stop it.
-function M.watch(id)
-  vim.cmd.tabnew()
-  vim.fn.jobstart(vim.list_extend(vim.list_slice(M.command), { "watch", id }), { term = true })
-end
-
 return M
