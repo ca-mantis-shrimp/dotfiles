@@ -4,9 +4,16 @@
 local command = require("plugins.ask.command")
 local api = vim.api
 local ns = api.nvim_create_namespace("ask-log")
+local paint_ns = api.nvim_create_namespace("ask-log-paint")
+-- What it did recedes, so what it says stands out; the icon drawn over the ▸ tells which kind of step it was.
+local icons = {
+  looked = { "󰍉", "Comment" },
+  changed = { "󰏫", "Function" },
+  ran = { "󰆍", "Special" },
+}
 local M = {}
 -- [buf] = { sessions = { { path, said } }, at = which of them, offset, rest, calls = { [id] = { mark, level, ... } },
---           looking = the line that stands for looking around, folds = { [line] = fold level } }
+--           looking = the line that stands for looking around, said = a mark on the last thing it said, folds = { [line] = fold level } }
 local logs = {}
 
 function M.fold(line)
@@ -31,6 +38,25 @@ local function insert(buf, row, lines, fold)
   for _, win in ipairs(at_end) do
     api.nvim_win_set_cursor(win, { count + #lines, 0 })
   end
+end
+
+local function paint(buf, row, kind, failed)
+  local line = api.nvim_buf_get_lines(buf, row, row + 1, false)[1]
+  local function colour(first, last, group, priority)
+    api.nvim_buf_set_extmark(buf, paint_ns, row, first, { end_col = last, hl_group = group, priority = priority })
+  end
+  api.nvim_buf_clear_namespace(buf, paint_ns, row, row + 1)
+  colour(0, #line, failed and "DiagnosticError" or "Comment", 200)
+  local added, removed, past = line:match("  ()%+%d+ ()−%d+()$")
+  if kind == "changed" and added and not failed then
+    colour(added - 1, removed - 2, "Added", 201)
+    colour(removed - 1, past - 1, "Removed", 201)
+  end
+  api.nvim_buf_set_extmark(buf, paint_ns, row, line:find("▸", 1, true) - 1, {
+    virt_text = { failed and { icons[kind][1], "DiagnosticError" } or icons[kind] },
+    virt_text_pos = "overlay",
+    hl_mode = "combine",
+  })
 end
 
 local function split(text)
@@ -79,7 +105,7 @@ local function changes(input)
   return #body > 0 and body or nil, ("  +%d −%d"):format(added, removed)
 end
 
--- The one line that stands for a call, and what belongs in its fold before the output.
+-- The one line that stands for a call, what belongs in its fold before the output, and whether it changed a file.
 local function describe(name, input)
   local path = input.file_path or input.path
   local body, counts = nil, nil
@@ -87,6 +113,7 @@ local function describe(name, input)
     body, counts = changes(input)
   end
   local title
+  local changed = body ~= nil
   if body then
     title = "Changed " .. path .. counts
   elseif input.command then
@@ -105,7 +132,7 @@ local function describe(name, input)
   if vim.fn.strchars(title) > 100 then
     title = vim.fn.strcharpart(title, 0, 99) .. "…" .. (title:sub(1, 1) == "`" and "`" or "")
   end
-  return title, body or {}
+  return title, body or {}, changed
 end
 
 local function say(buf, text)
@@ -116,7 +143,18 @@ local function say(buf, text)
   logs[buf].looking = nil
   table.insert(lines, 1, "")
   table.insert(lines, "")
-  insert(buf, api.nvim_buf_line_count(buf), lines, "0")
+  local row = api.nvim_buf_line_count(buf)
+  insert(buf, row, lines, "0")
+  logs[buf].said = api.nvim_buf_set_extmark(buf, ns, row + 1, 0, {})
+end
+
+-- It is done, so if the last thing was something it said, that is its report.
+local function finish(buf)
+  local said = logs[buf].said
+  if said then
+    logs[buf].said = nil
+    insert(buf, api.nvim_buf_get_extmark_by_id(buf, ns, said, {})[1], { "## Report", "" }, "0")
+  end
 end
 
 -- One more command under the line that stands for looking around, which names the files.
@@ -145,13 +183,16 @@ local function look(buf, files)
   vim.bo[buf].modifiable = true
   api.nvim_buf_set_text(buf, row, 0, row, -1, { line })
   vim.bo[buf].modifiable = false
+  paint(buf, row, "looked")
 end
 
 local function call(buf, id, name, input)
   input = type(input) == "table" and input or {}
-  local title, body = describe(name, input)
+  local title, body, changed = describe(name, input)
   local files, language = command.looks(name, input)
   local level = files and 2 or 1
+  local kind = files and "looked" or changed and "changed" or "ran"
+  logs[buf].said = nil
   if files then
     look(buf, files)
   else
@@ -159,10 +200,12 @@ local function call(buf, id, name, input)
   end
   local row = api.nvim_buf_line_count(buf)
   insert(buf, row, { ("  "):rep(level - 1) .. "▸ " .. title }, ">" .. level)
+  paint(buf, row, kind)
   insert(buf, row + 1, body, tostring(level))
   logs[buf].calls[id] = {
     mark = api.nvim_buf_set_extmark(buf, ns, row, 0, {}),
     level = tostring(level),
+    kind = kind,
     language = language,
     numbered = name == "Read",
     checks = command.checks(input),
@@ -193,15 +236,21 @@ local function answer(buf, id, content, failed)
   local lines = vim.trim(content) ~= "" and fenced(content, not failed and asked.language or nil) or { "(no output)" }
   insert(buf, last, lines, asked.level)
   local passed = asked.checks and not content:find("running in background", 1, true)
-  local outcome = failed and { "✗ failed", "DiagnosticWarn" } or passed and { "✓ passed", "DiagnosticOk" }
+  local outcome = failed and { "✗ failed", "DiagnosticError" } or passed and { "✓ passed", "DiagnosticOk" }
   if outcome then
     api.nvim_buf_set_extmark(buf, ns, first, 0, { id = asked.mark, virt_text = { outcome } })
+  end
+  if failed then
+    paint(buf, first, asked.kind, true)
   end
 end
 
 -- Claude and pi write the same three things in different shapes. What a subagent does stays inside the call that
 -- started it, and thinking is left out.
 local function add(buf, event)
+  if event.type == "result" or event.type == "agent_end" then
+    return finish(buf)
+  end
   local message = event.message
   if type(message) ~= "table" or type(message.content) ~= "table" or event.parent_tool_use_id then
     return
@@ -267,6 +316,7 @@ function M.show(win)
   wo.foldenable = true
   wo.wrap = true
   wo.linebreak = true
+  wo.spell = false -- nothing here is yours to correct
   -- Themes colour a code block like a string. Here most of the text is in one, so only what has a language gets colour.
   wo.winhighlight = "@markup.raw.block.markdown:Normal"
 end

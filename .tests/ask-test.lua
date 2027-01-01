@@ -667,6 +667,57 @@ test("the log says what each command was for, and claims a pass only where the c
   end, 10))
 end)
 
+test("the log sets what it did apart from what it said, and heads its report when it is done", function()
+  assigned("")
+  fn.delete(root .. "/session.jsonl")
+  ask.assign()
+  assert(logged("wait id1"))
+  ask.follow()
+  local edited = { file_path = "f", old_string = "one", new_string = "two" }
+  session(
+    agent({ type = "text", text = "On it." }),
+    agent({ type = "tool_use", id = "a", name = "Read", input = { file_path = "g" } }),
+    agent({ type = "tool_use", id = "b", name = "Edit", input = edited }),
+    agent({ type = "tool_use", id = "c", name = "Bash", input = { command = "make", description = "Build it" } }),
+    agent({ type = "tool_use", id = "d", name = "Bash", input = { command = "make x", description = "Break it" } }),
+    result("d", "bad", true),
+    agent({ type = "text", text = "All done." })
+  )
+  shows("All done.")
+  assert(not buffer():find("## Report", 1, true), "it may still go on")
+  session({ type = "result", subtype = "success" })
+  shows("## Report||All done.")
+  assert(not buffer():match("## Report.*## Report"), "one heading")
+
+  local function look(pattern)
+    local groups, icon = {}, nil
+    local namespace = api.nvim_get_namespaces()["ask-log-paint"]
+    for _, mark in ipairs(api.nvim_buf_get_extmarks(0, namespace, 0, -1, { details = true })) do
+      if fn.getline(mark[2] + 1):match(pattern) then
+        if mark[4].virt_text then
+          icon = mark[4].virt_text[1][1]
+        else
+          table.insert(groups, mark[4].hl_group)
+        end
+      end
+    end
+    table.sort(groups)
+    return table.concat(groups, " "), icon
+  end
+  local looked, eye = look("Looked around")
+  local changed, pencil = look("Changed f")
+  local ran, prompt = look("Build it$")
+  assert(looked == "Comment" and changed == "Added Comment Removed" and ran == "Comment", changed)
+  assert(eye and pencil and prompt and eye ~= pencil and pencil ~= prompt and eye ~= prompt)
+  assert(look("Break it$") == "DiagnosticError")
+  assert(look("On it") == "" and look("All done") == "")
+  ask.follow()
+  ask.revert()
+  assert(vim.wait(5000, function()
+    return mark_at(2) == nil
+  end, 10))
+end)
+
 local function type_message(text)
   api.nvim_feedkeys(api.nvim_replace_termcodes("i" .. text .. "<CR>", true, true, true), "xm", false)
 end

@@ -51,6 +51,11 @@ it on the command and its output:
   ▸ Changed a.rs  +12 −3                       opens on the difference
   ▸ Run the gate  ✓ passed                     or ✗ failed
 
+These lines are dim, so what the agent says stands out. In place of the ▸ you
+see an icon for the kind of step: looking, changing or running. A step that
+failed is red, and when the agent is done its last words get the heading
+Report.
+
 What a command was for is the agent's own description. Passed and failed come
 from the command itself; where it could hide a failure, the line says neither.
 The log never leaves by itself: when the agent finishes, the line at the top
