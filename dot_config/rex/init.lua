@@ -23,33 +23,40 @@ local splits = {
   below = { "vertical", "after" },
   above = { "vertical", "before" },
 }
+local function open_path(ctx, args)
+  local place = args.place or "float"
+  local split = splits[place]
+  if not split and place ~= "float" then error("place is float, right, left, above or below", 0) end
+  -- The pane's machine finds its own $HOME: the desktop's config also opens panes on devbox, where the home differs.
+  local command = { "sh", "-c", 'exec "$HOME/.local/bin/rex-open-path" "$1"', "sh", ctx.block_id }
+  local layout = rex.layout.block{
+    flavor = "com.superlogical.terminal.shell",
+    options = { command = command, cwd = program(ctx.block_id).cwd },
+  }
+  local _, err
+  if split then
+    _, err = rex.session.new_split{
+      anchor_id = ctx.block_id, direction = split[1], side = split[2], focus = true, layout = layout,
+    }
+  else
+    _, err = rex.session.new_layer{ bounds = { 0.02, 0.02, 0.96, 0.96 }, focus = true, layout = layout }
+  end
+  if err then error(err, 0) end
+end
 rex.action{
   name = "open_path",
   title = "Open the File or Action Named Here",
   args = { place = "string?" },
-  run = function(ctx, args)
-    local place = args.place or "float"
-    local split = splits[place]
-    if not split and place ~= "float" then error("place is float, right, left, above or below", 0) end
-    -- The pane's machine finds its own $HOME: the desktop's config also opens panes on devbox, where the home differs.
-    local command = { "sh", "-c", 'exec "$HOME/.local/bin/rex-open-path" "$1"', "sh", ctx.block_id }
-    local layout = rex.layout.block{
-      flavor = "com.superlogical.terminal.shell",
-      options = { command = command, cwd = program(ctx.block_id).cwd },
-    }
-    local _, err
-    if split then
-      _, err = rex.session.new_split{
-        anchor_id = ctx.block_id, direction = split[1], side = split[2], focus = true, layout = layout,
-      }
-    else
-      _, err = rex.session.new_layer{ bounds = { 0.02, 0.02, 0.96, 0.96 }, focus = true, layout = layout }
-    end
-    if err then error(err, 0) end
-  end,
+  run = open_path,
 }
-rex.bind("ctrl+alt+o", "open_path")
-rex.bind("ctrl+alt+shift+o", "open_path", { place = "right" })
+-- neorex gets the key itself and opens the file in the nvim you're already in (nvim's config.named).
+for key, place in pairs({ ["ctrl+alt+o"] = "float", ["ctrl+alt+shift+o"] = "right" }) do
+  rex.bind(key, function(ctx)
+    if program(ctx.block_id).name == "neorex" then return false end
+    open_path(ctx, { place = place })
+    return true
+  end)
+end
 
 -- Alt+hjkl moves to the next pane, whatever is in it. Plain nvim gets the key first, because only it knows its own
 -- splits; at its edge it asks Rex to move (nvim's config.rex). neorex needs no exception: its windows are panes.

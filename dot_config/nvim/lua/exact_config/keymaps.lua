@@ -74,6 +74,13 @@ wk.add({
 -- Keymaps that dont use leader keys dont need to be tested with which-key, so we can register them directly
 -- Moving between splits lives with smart-splits in plugins/navigation.lua
 vim.keymap.set("n", "<C-s>", "<cmd>w<CR>", { desc = "Save current Buffer" })
+-- Rex binds these too, and passes them on in neorex (~/.config/rex/init.lua).
+vim.keymap.set({ "n", "t" }, "<C-M-o>", function()
+  require("config.named").open()
+end, { desc = "Open the file or action named here" })
+vim.keymap.set({ "n", "t" }, "<C-M-S-o>", function()
+  require("config.named").open("right")
+end, { desc = "Open the file or action named here, beside this window" })
 wk.add({
   { "<leader>w", group = "[w]orkspace" },
   {
