@@ -25,7 +25,11 @@ end
 local function show(buf, place, opener)
   local win
   if place == "right" then
-    win = vim.api.nvim_open_win(buf, true, { split = "right", win = opener.from })
+    -- Not nvim_open_win: every neorex window is external, which it refuses to split. neorex follows :vsplit.
+    vim.api.nvim_set_current_win(opener.from)
+    vim.cmd("belowright vsplit")
+    win = vim.api.nvim_get_current_win()
+    vim.api.nvim_win_set_buf(win, buf)
   else
     win = open_float(buf)
     vim.w[win].named_opener = opener
