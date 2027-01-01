@@ -20,9 +20,49 @@ local function directory(buf)
   return pid and vim.uv.fs_readlink(("/proc/%d/cwd"):format(pid)) or vim.fn.getcwd()
 end
 
+---Show a buffer in the float or beside `from`. When it closes and you were typing in a terminal there, typing goes on.
+---@param opener { from: integer, typing: boolean }
+local function show(buf, place, opener)
+  local win
+  if place == "right" then
+    win = vim.api.nvim_open_win(buf, true, { split = "right", win = opener.from })
+  else
+    win = open_float(buf)
+    vim.w[win].named_opener = opener
+  end
+  vim.wo[win].foldenable = false
+  if opener.typing then
+    vim.api.nvim_create_autocmd("WinClosed", {
+      pattern = tostring(win),
+      once = true,
+      callback = vim.schedule_wrap(function()
+        if vim.api.nvim_get_current_win() == opener.from then
+          vim.cmd.startinsert()
+        end
+      end),
+    })
+  end
+  return win
+end
+
+---A float can't be split, so its file moves from the float to a split beside the window it was opened from.
+local function move_beside(float, opener)
+  local buf, view = vim.api.nvim_win_get_buf(float), vim.fn.winsaveview()
+  vim.api.nvim_win_close(float, false)
+  show(buf, "right", opener)
+  vim.fn.winrestview(view)
+end
+
 ---@param place? "right" a split beside the window, instead of the float
 function M.open(place)
   local from, buf = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
+  local opener = vim.w[from].named_opener
+  if opener and not vim.api.nvim_win_is_valid(opener.from) then
+    opener = nil
+  end
+  if place == "right" and opener then
+    return move_beside(from, opener)
+  end
   local typing = vim.api.nvim_get_mode().mode == "t"
   local first, last = vim.fn.line("w0"), vim.fn.line("w$")
   if vim.bo[buf].buftype == "terminal" then
@@ -46,27 +86,8 @@ function M.open(place)
 
       local target = vim.fn.bufadd(spots[1].filename)
       vim.bo[target].buflisted = true
-      local win
-      if place == "right" then
-        win = vim.api.nvim_open_win(target, true, { split = "right", win = from })
-      else
-        win = open_float(target)
-      end
-      vim.wo[win].foldenable = false
+      local win = show(target, place, { from = from, typing = typing })
       vim.api.nvim_win_set_cursor(win, { math.min(spots[1].lnum, vim.api.nvim_buf_line_count(target)), 0 })
-
-      -- Back in a terminal you were typing in, typing goes on.
-      if typing then
-        vim.api.nvim_create_autocmd("WinClosed", {
-          pattern = tostring(win),
-          once = true,
-          callback = vim.schedule_wrap(function()
-            if vim.api.nvim_get_current_win() == from then
-              vim.cmd.startinsert()
-            end
-          end),
-        })
-      end
     end)
   end)
 end
