@@ -180,12 +180,17 @@ local function prompt(verb, first, last)
   if verb == "edit" and is_editing(buf) then
     return vim.notify("Already editing this file: one at a time")
   end
-  vim.ui.input({ prompt = verb == "edit" and "Edit: " or "Ask: " }, function(text)
+  local label, usual = "Ask: ", "What is going on here, and why?"
+  if verb == "edit" then
+    local actions = vim.bo[buf].filetype == "actions"
+    label = actions and "Edit (empty: break into steps): " or "Edit: "
+    usual = actions and "Break this into steps, one for each commit, in the repository it belongs to." or nil
+  end
+  vim.ui.input({ prompt = label }, function(text)
     text = text and vim.trim(text)
+    text = text == "" and usual or text
     if text and text ~= "" then
       M.send(verb, buf, first, last, text)
-    elseif text and verb == "ask" then
-      M.send(verb, buf, first, last, "What is going on here, and why?")
     end
   end)
 end

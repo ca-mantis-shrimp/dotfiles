@@ -41,7 +41,24 @@ esac
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-{ printf '%s The request:\n' "$task"; cat; } >"$tmp/prompt"
+cat >"$tmp/request"
+case $verb:$(jq -r '.file // ""' "$tmp/request") in
+edit:*.actions)
+  task="$task
+The file holds ClearHead actions, one on each line. An action is broken into steps like this:
+[ ] The whole ~ \$why, and what done means\$ !2 #its-id
+    >[ ] First step \$what done means\$ +human
+    >[ ] Second step \$what done means\$ +some-repository
+Mark the whole with ~ and keep everything else on its line, its id above all. The steps go right below it in the order they
+have to happen, four spaces and one > deeper than it. Each is one commit in one repository, and names that repository's
+directory as its context: this project, or one listed in .gitmodules. What only a person does is a step of its own with
++human: a choice still open, and every release or publication that a later step builds on. Whoever takes a step sees only
+its repository and these lines, so a step says what it needs to know, in at most three short sentences. Use only the repositories the work needs, and as
+few steps as that allows: one commit can hold everything a repository has to do between two releases. Give new
+actions no id, date, alias or priority: saving adds the id."
+  ;;
+esac
+{ printf '%s The request:\n' "$task"; cat "$tmp/request"; } >"$tmp/prompt"
 case $model in
 claude)
   # Safe mode skips hooks, plugins and CLAUDE.md; restricted keeps file tools inside this directory.

@@ -22,7 +22,14 @@ EDIT                                                                *ask-edit*
     Or take it back:           |<leader>x|, or |u| while it is the last change.
 
 It changes only this file, and saves it if you had nothing unsaved. One edit
-at a time per file. If you change the same lines first, yours win.
+at a time per file. If you change the same lines first, yours win. For a
+change to the whole file, press |<leader>R| on any line: it is given all of it.
+
+Break an action into steps                                     *ask-breakdown*
+|<leader>R| on a ClearHead action, then <CR> with nothing typed. It adds the
+steps below it in order, each with its repository or +human: see |ask-steps|.
+Or type what you want instead. Edits to actions are not saved for you: read
+them, then save, which gives new ones their ids. Then |<leader>d| starts them.
 
 ==============================================================================
 ASSIGN                                                            *ask-assign*
@@ -115,7 +122,8 @@ KEYS                                                                *ask-keys*
 <leader>F           Finish: keep it and drop the mark, or stop one    *<leader>F*
                     still running
 
-An empty question asks "What is going on here, and why?"
+An empty question asks "What is going on here, and why?" An empty edit on an
+action breaks it into steps.
 
 ==============================================================================
 MARKS                                                              *ask-marks*

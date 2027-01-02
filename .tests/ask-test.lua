@@ -327,6 +327,30 @@ test("an edit waits while you are typing in that file", function()
   assert(buffer() == "one|2|2.5|3|four|", buffer())
 end)
 
+test("an empty edit breaks an action into steps, and they wait for your save, which gives them ids", function()
+  local input, asked = vim.ui.input, nil
+  vim.ui.input = function(opts, done)
+    asked = opts.prompt
+    done("")
+  end
+  local usual = "Break this into steps, one for each commit, in the repository it belongs to."
+  put("s.actions", { "[ ] Whole" })
+  answer(usual, { edits = { { old = "Whole", new = "Whole ~\n    >[ ] One +core", caption = "" } }, note = "" })
+  vim.cmd("silent edit! " .. root .. "/s.actions")
+  vim.bo.filetype = "actions"
+  local before = answered
+  vim.cmd.normal(" R")
+  wait(before + 1)
+  assert(asked:match("break into steps") and buffer() == "[ ] Whole ~|    >[ ] One +core", buffer())
+  assert(vim.bo.modified and #fn.readfile(root .. "/s.actions") == 1, "it was saved without ids")
+  vim.cmd("silent undo")
+  assert(buffer() == "[ ] Whole")
+  vim.cmd("silent edit! " .. root .. "/e.txt")
+  ask.edit_operator()
+  assert(answered == before + 1 and asked == "Edit: ", "anywhere else an empty edit does nothing")
+  vim.ui.input = input
+end)
+
 test("an edit that doesn't fit in one file says so and changes nothing", function()
   editing(five, {}, { note = "b.txt has to change too" })()
   ask.follow()

@@ -51,8 +51,9 @@ end
 
 -- Run a change, and save it if the file had no unsaved work, so tests and other tools see it. Autocommands are
 -- skipped: formatting on save would rewrite the change and make it impossible to take back. Your next save formats.
+-- Actions wait for that save, because it is what gives new ones their ids.
 local function saving(buf, change)
-  local save = not vim.bo[buf].modified and not vim.bo[buf].readonly
+  local save = not vim.bo[buf].modified and not vim.bo[buf].readonly and vim.bo[buf].filetype ~= "actions"
   as_one_change(buf, change)
   if save then
     api.nvim_buf_call(buf, function()
