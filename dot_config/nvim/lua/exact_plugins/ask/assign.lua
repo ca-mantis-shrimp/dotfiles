@@ -75,7 +75,7 @@ function M.find(workspace, target)
   end
 end
 
--- One repository per assignment. A project that holds others asks which.
+-- A project that holds other repositories asks which one, or the project with all of them, for work that crosses them.
 function M.choose_repo(root, choose)
   local listed = vim
     .system({ "git", "config", "--file", ".gitmodules", "--get-regexp", "path$" }, { cwd = root, text = true })
@@ -87,21 +87,29 @@ function M.choose_repo(root, choose)
   if #repos == 0 then
     return choose(root)
   end
-  vim.ui.select(repos, { prompt = "Assign: which repository?" }, function(path)
+  table.insert(repos, 1, ".")
+  vim.ui.select(repos, {
+    prompt = "Assign: which repository?",
+    format_item = function(path)
+      return path == "." and vim.fs.basename(root) .. ", with all it holds" or path
+    end,
+  }, function(path)
     if path then
-      choose(vim.fs.joinpath(root, path))
+      choose(path == "." and root or vim.fs.joinpath(root, path))
     end
   end)
 end
 
--- Files the commit changes that you have open with unsaved work: accepting would change them on disk underneath you.
-function M.unsaved(repo, commit)
-  local changed = vim
-    .system({ "git", "show", "--name-only", "--no-renames", "--format=", "-z", commit }, { cwd = repo })
-    :wait()
+-- Files the commits change that you have open with unsaved work: accepting would change them on disk underneath you.
+function M.unsaved(commits)
   local paths, unsaved = {}, {}
-  for path in (changed.stdout or ""):gmatch("%Z+") do
-    paths[vim.fs.joinpath(vim.uv.fs_realpath(repo) or repo, path)] = path
+  for _, one in ipairs(commits) do
+    local changed = vim
+      .system({ "git", "show", "--name-only", "--no-renames", "--format=", "-z", one.commit }, { cwd = one.repo })
+      :wait()
+    for path in (changed.stdout or ""):gmatch("%Z+") do
+      paths[vim.fs.joinpath(vim.uv.fs_realpath(one.repo) or one.repo, path)] = path
+    end
   end
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
     local name = vim.api.nvim_buf_get_name(buf)

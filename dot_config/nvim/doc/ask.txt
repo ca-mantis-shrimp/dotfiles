@@ -31,7 +31,7 @@ ASSIGN                                                            *ask-assign*
     It brings everything still open under it. In a charter's document the same
     key hands over the whole charter: all its open actions. That is the brief,
     so there is nothing to type. If the project holds other repositories, you
-    pick one: an assignment changes one of them.
+    pick one, or the project with all it holds: see |ask-across|.
  2. Keep working, or quit. It goes on without Neovim, and the mark comes back
     when you open the file. |<leader>f| on the mark opens the log, live.
  3. Read the commit:    |<leader>f|, from the mark or from the log. At the top is
@@ -71,6 +71,13 @@ The agent starts from your files as they are on disk, uncommitted ones too, but
 never touches them. Keeping its commit is all or nothing: your own uncommitted
 and staged work stays, and if the two don't fit, nothing changes and it says
 why. One at a time per repository. From a shell: assign (no arguments).
+
+Work that crosses repositories                                  *ask-across*
+One agent gets the project with everything it holds, and brings back one
+commit in each repository it had to change, and one in the project that moves
+its pins to them. You read them below each other, and keep them all or turn
+them all down. Nothing is pushed. Where one repository uses a published
+release of another, the agent stops before that release: publishing is yours.
 
 ==============================================================================
 KEYS                                                                *ask-keys*

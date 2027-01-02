@@ -1,5 +1,5 @@
--- One tab for one assignment: the log while the agent works, then its commit, to read before you keep it. Like a trail,
--- closing it puts you back where you were.
+-- One tab for one assignment: the log while the agent works, then its commit, or one for each repository it changed, to
+-- read before you keep it. Like a trail, closing it puts you back where you were.
 local assign = require("plugins.ask.assign")
 local log = require("plugins.ask.log")
 local api = vim.api
@@ -79,21 +79,27 @@ function M.refresh(ask)
 end
 
 local function diff_of(ask)
-  local shown = vim
-    .system({
-      "git",
-      "show",
-      "--no-color",
-      "--no-ext-diff",
-      "--stat",
-      "--patch",
-      "--format=%B",
-      ask.commit,
-    }, { cwd = ask.repo, text = true })
-    :wait()
-  if shown.code ~= 0 then
-    vim.notify("The commit can't be read: " .. vim.trim(shown.stderr), vim.log.levels.WARN)
-    return nil
+  local commits = {}
+  for number, one in ipairs(ask.commits) do
+    local shown = vim
+      .system({
+        "git",
+        "show",
+        "--no-color",
+        "--no-ext-diff",
+        "--stat",
+        "--patch",
+        "--format=%B",
+        one.commit,
+      }, { cwd = one.repo, text = true })
+      :wait()
+    if shown.code ~= 0 then
+      vim.notify("The commit can't be read: " .. vim.trim(shown.stderr), vim.log.levels.WARN)
+      return nil
+    end
+    local heading = #ask.commits == 1 and "THE COMMIT"
+      or ("COMMIT %d OF %d, IN %s"):format(number, #ask.commits, vim.fs.basename(one.repo))
+    table.insert(commits, { heading, shown.stdout })
   end
   local lines, headings = {}, {}
   local function section(heading, text)
@@ -117,7 +123,9 @@ local function diff_of(ask)
   if vim.trim(ask.note or "") ~= "" then
     section("WHAT THE AGENT SAYS", ask.note)
   end
-  section("THE COMMIT", shown.stdout)
+  for _, one in ipairs(commits) do
+    section(one[1], one[2])
+  end
   local buf = api.nvim_create_buf(false, true)
   api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   vim.bo[buf].bufhidden = "hide"

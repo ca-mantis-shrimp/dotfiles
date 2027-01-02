@@ -42,7 +42,12 @@ jq -n --arg state "$(cat "$STUB/session.$n" 2>/dev/null || cat "$STUB/session")"
     if $state == "finished" then {outcome: $state, exit: 0} else {outcome: "failed:exit:1", exit: 1} end'
 [ "$(cat "$STUB/session")" = finished ]
 END
-stub agent-harvest <<<'git fetch -q "$STUB/clone" "+agent/ws:agent/ws" 2>/dev/null; true'
+stub agent-harvest <<'END'
+for at in . $(git submodule --quiet foreach 'echo "$sm_path"'); do
+  git -C "$at" fetch -q --no-recurse-submodules "$STUB/clone/$at" "+agent/ws:agent/ws" 2>/dev/null
+done
+true
+END
 # Works in a clone of HEAD, like the sandbox, by sourcing $AGENT_DO there.
 stub agent-run <<'END'
 set -e
@@ -56,9 +61,15 @@ if [ "$1" = --in ]; then # said to a session there is already
   echo ws/2
   exit
 fi
-git clone -q "$PWD" "$STUB/clone"
+# With what it holds, cloned the way agent-sandbox's clone_local does.
+from=$PWD
+git clone -q "$from" "$STUB/clone"
 cd "$STUB/clone"
+git submodule -q init
+for at in $(git -C "$from" submodule --quiet foreach 'echo "$sm_path"'); do git config "submodule.$at.url" "$from/$at"; done
+git -c protocol.file.allow=always submodule -q update
 git switch -q -c agent/ws
+git submodule -q foreach 'git switch -q -c agent/ws'
 while [ "$1" != --prompt ]; do shift; done
 cp "$2" "$STUB/prompt"
 . "$AGENT_DO"
@@ -347,9 +358,131 @@ check "the action" "clearhead update action urn:uuid:1 --state not-started" "$(t
 check "dropping it again is fine, and changes nothing" "0" "$("$assign" drop "$id" 2>&1; echo $?)$(cat "$LOG")"
 check "dropping nothing is a mistake" 1 "$("$assign" drop >/dev/null 2>&1; echo $?)"
 
-new_repo "a repository that holds others"
-touch .gitmodules
-check refused "repo holds other repositories: assign to one of them" "$("$assign" start urn:uuid:1 . 2>&1)"
+# A feature that crosses repositories: "repo" holds core, nvim and spec.
+new_family() {
+  new_repo "$1"
+  local one
+  for one in core nvim spec; do
+    rm -rf "${tmp:?}/$one"
+    git init -q "$tmp/$one"
+    (cd "$tmp/$one" && seq 10 >lines && git add -A && git commit -qm "$one first")
+    git -c protocol.file.allow=always submodule --quiet add "$tmp/$one" "$one"
+  done
+  git commit -qm "hold three"
+}
+everywhere() { local at; for at in . core nvim spec; do (cd "$at" && "$@"); done; }
+all_now() { everywhere now; }
+pins() { git ls-tree "${1:-HEAD}" core nvim spec | awk '{print $3}' | paste -sd ' '; }
+tips() { git rev-parse HEAD:core >/dev/null; for at in core nvim spec; do git -C "$at" rev-parse HEAD; done | paste -sd ' '; }
+in_two="(cd core; sed -i s/^2$/two/ lines; git commit -qam 'feat: core part')
+(cd nvim; sed -i s/^3$/three/ lines; git commit -qam 'feat: nvim part')"
+subjects() { git -C "$1" log --format=%s | paste -sd /; }
+nothing_left() {
+  check "nothing left over" "" "$(everywhere git for-each-ref refs/assign refs/heads/agent)$(ls "$ASSIGN_STATE")$(everywhere git worktree list | grep -F "$ASSIGN_STATE")"
+}
+
+new_family "one commit in each repository it changed, and the pins move with them"
+assigned "$in_two
+git add -A; git commit -qm 'feat: both
+
+Completes: urn:uuid:1'"
+check "the commits" "core:feat: core part nvim:feat: nvim part .:feat: both" "$(jq -r '.commits[] | "\(.path):\(.subject)"' <<<"$reply" | paste -sd ' ')"
+check "what it completes" "0one+" "$(shown)"
+check "it is told what is there" 1 "$(grep -c "this one holds core nvim spec" "$tmp/prompt")"
+check "listed" "ready 3" "$("$assign" list | jq -r '.[] | "\(.state) \(.commits)"')"
+check "your checkouts wait untouched" "" "$(everywhere git status --porcelain)"
+"$assign" accept "$id" >/dev/null
+check core "two/feat: core part/core first" "$(sed -n 2p core/lines)/$(subjects core)"
+check nvim "three/feat: nvim part/nvim first" "$(sed -n 3p nvim/lines)/$(subjects nvim)"
+check "spec has nothing new" "spec first" "$(subjects spec)"
+check "itself" "feat: both/hold three/first" "$(subjects .)"
+check "it pins what is there" "$(tips)" "$(pins)"
+check "everything is clean" "" "$(everywhere git status --porcelain)"
+check "each names the action" 3 "$(for at in . core nvim; do git -C "$at" log -1 --format='%(trailers:key=Intent)'; done | grep -c "urn:uuid:1")"
+check "the branches moved, not a loose HEAD" "main main main main" "$(everywhere git branch --show-current | paste -sd ' ')"
+nothing_left
+
+new_family "it forgot the pins"
+assigned "$in_two"
+"$assign" accept "$id" >/dev/null
+check "they move all the same" "$(tips)" "$(pins)"
+check "what that commit says" "chore(pins): move core nvim" "$(git log -1 --format=%s)"
+check "everything is clean" "" "$(everywhere git status --porcelain)"
+
+new_family "only its own files"
+assigned "sed -i s/^2$/two/ lines; git commit -qam 'docs: here'"
+"$assign" accept "$id" >/dev/null
+check "one commit" "docs: here/hold three/first" "$(subjects .)"
+check "the others" "core first nvim first spec first" "$(subjects core) $(subjects nvim) $(subjects spec)"
+
+new_family "your own work in them stays as it was, and is there for the agent"
+echo mine >>nvim/lines
+echo mine >spec/my-new
+(cd core && echo staged >staged && git add staged)
+echo mine >>other
+(cd spec && git commit -q --allow-empty -m "mine, not pinned")
+old=$(git rev-parse HEAD:spec)
+assigned "tail -n 1 nvim/lines >core/seen; cat core/staged spec/my-new other >>core/seen; (cd core; git add -A; git commit -qm 'feat: seen')"
+check "it is told which" 1 "$(grep -c "start from in core nvim spec repo is a snapshot" "$tmp/prompt")"
+"$assign" accept "$id" >/dev/null
+check seen "mine staged mine other mine" "$(paste -sd ' ' core/seen)"
+check "core" "A  staged" "$(git -C core status --porcelain)"
+check "nvim" " M lines" "$(git -C nvim status --porcelain)"
+check "spec" "?? my-new" "$(git -C spec status --porcelain)"
+check "itself: your file, and the pin you hadn't moved" "$old  M core/ M nvim/ M other/ M spec" "$(git rev-parse HEAD:spec) $(git status --porcelain | paste -sd /)"
+check "only the pin of what it changed moved" "core" "$(git show --format= --name-only)"
+
+new_family "you committed in one of them meanwhile"
+assigned "$in_two"
+(cd core && sed -i 's/^9$/nine/' lines && git commit -qam mine)
+"$assign" accept "$id" >/dev/null
+check "on top of yours" "feat: core part/mine/core first" "$(subjects core)"
+check "both" "two nine" "$(sed -n '2p;9p' core/lines | paste -sd ' ')"
+check "pinned" "$(tips)" "$(pins)"
+
+new_family "when it doesn't fit one of them, none is touched"
+assigned "$in_two"
+sed -i 's/^3$/drei/' nvim/lines
+before=$(all_now)
+check "it says where" "nvim: you changed the same lines since: lines. Nothing was changed" "$("$assign" accept "$id" 2>&1)"
+check "nothing was touched" "$before" "$(all_now)"
+git -C nvim checkout -q lines
+"$assign" accept "$id" >/dev/null
+check "it can still be accepted later" "two three" "$(sed -n 2p core/lines) $(sed -n 3p nvim/lines)"
+
+new_family "the last one can't move after the others did"
+echo mine >>core/lines
+echo staged >nvim/staged
+git -C nvim add staged
+assigned "$in_two"
+printf '#!/bin/sh\n[ "$1" != prepared ] || ! grep -q refs/heads/main\n' >.git/hooks/reference-transaction
+chmod +x .git/hooks/reference-transaction
+before=$(all_now)
+out=$("$assign" accept "$id" 2>&1)
+check "it says so" "Nothing was changed, try again" "$(grep -o "Nothing was changed, try again" <<<"$out")"
+check "the others are taken back" "$before" "$(all_now)"
+rm .git/hooks/reference-transaction
+"$assign" accept "$id" >/dev/null
+check "trying again works" "$(tips)" "$(pins)"
+
+new_family "an assignment to one of them and one to all don't overlap"
+assigned "$in_two"
+check "one of them" "core already has an assignment: accept or drop it first" "$(cd core && "$assign" start urn:uuid:2 . 2>&1)"
+"$assign" drop "$id"
+nothing_left
+rm -rf "$tmp/clone"
+(cd core && assigned "sed -i s/^2$/two/ lines; $commit_all" 2 && echo "$id" >"$tmp/id")
+check "all of them" "core already has an assignment: accept or drop it first" "$("$assign" start urn:uuid:1 . 2>&1)"
+"$assign" accept "$(cat "$tmp/id")" >/dev/null
+check "one of them alone leaves the pin to you" " M core" "$(git status --porcelain)"
+
+new_family "one of them is on no branch"
+git -C core checkout -q --detach
+check refused "core is on no branch, so a commit there would get lost" "$("$assign" start urn:uuid:1 . 2>&1)"
+
+new_family "one of them isn't checked out"
+git submodule --quiet deinit -f spec
+check refused "a repository in repo isn't checked out: git submodule update --init" "$("$assign" start urn:uuid:1 . 2>&1)"
 
 new_repo "the agent can't start"
 echo false >"$AGENT_DO"

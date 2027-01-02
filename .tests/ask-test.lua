@@ -373,6 +373,7 @@ local ready = vim.json.encode({
   state = "ready",
   commit = made,
   subject = "feat: two",
+  commits = { { path = ".", repo = root .. "/code", commit = made, subject = "feat: two" } },
   note = "I couldn't run the tests",
   actions = {
     { id = "1", name = "Do it", depth = 0, done = false },
@@ -382,10 +383,12 @@ local ready = vim.json.encode({
 
 put(".gitmodules", { '[submodule "code"]', "  path = code" })
 local select = vim.ui.select
+local picked = "code"
 local function assigned(reply, listed)
   vim.ui.select = function(items, opts, choose)
     if opts.prompt:match("^Assign") then
-      return choose(items[1])
+      assert(vim.list_contains(items, picked))
+      return choose(picked)
     end
     return select(items, opts, choose)
   end
@@ -463,6 +466,31 @@ test("keeping a commit accepts it, and a refusal leaves it to try again", functi
   assert(#api.nvim_list_tabpages() == 1 and mark_at(2) == nil)
 end)
 
+test("work that crosses repositories is given to the whole project, and read and kept as one", function()
+  local first =
+    vim.trim(vim.system({ "git", "rev-parse", "HEAD^" }, { cwd = root .. "/code", text = true }):wait().stdout)
+  local both = vim.json.decode(ready)
+  both.commits = {
+    { path = "code", repo = root .. "/code", commit = first, subject = "first" },
+    { path = "more", repo = root .. "/code/../code", commit = made, subject = "feat: two" },
+  }
+  picked = "."
+  assigned(vim.json.encode(both))
+  ask.assign()
+  picked = "code"
+  assert(logged("start urn:uuid:" .. uuid .. " " .. root), "the project itself")
+  until_mark("● 2 commits")
+  ask.follow()
+  local text = buffer()
+  local one, two = text:find("COMMIT 1 OF 2, IN code", 1, true), text:find("COMMIT 2 OF 2, IN code", 1, true)
+  assert(one < text:find("%+one") and text:find("%+one") < two and two < text:find("%+two"), text)
+  ask.dismiss()
+  assert(logged("accept id1"))
+  assert(vim.wait(5000, function()
+    return #api.nvim_list_tabpages() == 1 and mark_at(2) == nil
+  end, 10))
+end)
+
 test("a file you have unsaved work in is never changed underneath you", function()
   assigned(ready)
   ask.assign()
@@ -471,9 +499,10 @@ test("a file you have unsaved work in is never changed underneath you", function
   local buf = fn.bufnr(root .. "/code/f")
   fn.bufload(buf)
   api.nvim_buf_set_lines(buf, 0, -1, false, { "mine" })
-  assert(vim.deep_equal(assigning.unsaved(root .. "/code", made), { "f" }))
+  local commits = { { repo = root .. "/code", commit = made } }
+  assert(vim.deep_equal(assigning.unsaved(commits), { "f" }))
   vim.bo[buf].modified = false
-  assert(#assigning.unsaved(root .. "/code", made) == 0)
+  assert(#assigning.unsaved(commits) == 0)
 end)
 
 test("turning a commit down asks first", function()
@@ -627,7 +656,12 @@ test("the log says what each command was for, and claims a pass only where the c
   ask.follow()
   local function run(id, command, description, output, failed)
     session(
-      agent({ type = "tool_use", id = id, name = "Bash", input = { command = command, description = description } }),
+      agent({
+        type = "tool_use",
+        id = id,
+        name = "Bash",
+        input = { command = command, description = description },
+      }),
       result(id, output or "", failed)
     )
   end
@@ -780,6 +814,7 @@ test("everything assigned is listed at its action, also in files that aren't ope
       workspace = root,
       repo = "/r/other",
       state = "ready",
+      commits = 1,
     },
   })
   assigned("", "[]")
@@ -914,7 +949,14 @@ test("an action assigned again elsewhere shows the new agent, not how the old on
     put("assign.reply", { ready })
     put("assign.list", {
       vim.json.encode({
-        { id = "id8", action = "urn:uuid:" .. uuid, workspace = root, repo = root .. "/code", state = "ready" },
+        {
+          id = "id8",
+          action = "urn:uuid:" .. uuid,
+          workspace = root,
+          repo = root .. "/code",
+          state = "ready",
+          commits = 1,
+        },
       }),
     })
     if notice_by == "listing" then

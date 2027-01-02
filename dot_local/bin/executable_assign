@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Assign a ClearHead action or charter to an agent, and get one commit back to review.
+# Assign a ClearHead action or charter to an agent, and get one commit back to review, or one in each repository it
+# had to change.
 #
 #   assign start <target> <repo>   hand it over; prints an id. Run it in the workspace it belongs to.
 #   assign wait <id>               block until there is something to read; prints JSON:
 #                                  {"state": "ready", "commit": "...", "subject": "...", "note": "...",
+#                                  "commits": [{"path", "repo", "commit", "subject"}],
 #                                  "actions": [{"id", "name", "depth", "done"}]} or
 #                                  {"state": "failed", "note": "..."}. The note is the agent's closing report
 #   assign watch <id>              follow the agent live, in a terminal
@@ -11,13 +13,16 @@
 #   assign transcript <id>         where its latest session is written, as JSON lines
 #   assign sessions <id>           where all of them are, in order, as JSON: [{path, said}], where said is the message
 #                                  that session began with (Neovim shows these)
-#   assign accept <id>             put the change on your branch as one commit, and complete what it finished
+#   assign accept <id>             put the change on your branch, one commit in each repository it changed, and complete
+#                                  what it finished
 #   assign drop <id>               stop it if it runs, and forget it
 #   assign list                    everything not accepted or dropped yet, as JSON, with its state: working, ready or failed
 #
 # The agent starts from your files as they are on disk, uncommitted work included, and works in an agent-sandbox
 # workspace, never in your checkout. Accepting is all or nothing: uncommitted and staged work stays as it was, and if
-# the change doesn't fit what you have now, nothing is touched. One repository per assignment, one at a time in each.
+# the change doesn't fit what you have now, nothing is touched. One assignment at a time in each repository.
+# A repository that holds others (submodules) is assigned with all of them, for a feature that crosses them: they are
+# kept or turned down together, and its own commit moves its pins to the new commits. To change just one, assign that.
 # An action brings everything open under it, and a charter all its open actions. The agent names what it finished in
 # "Completes:" trailers, and only that is completed: never a parent with something open under it, never a charter.
 # Design: ~/Products/assistant/discussions/two-cursors.md
@@ -29,9 +34,38 @@ fail() { echo "$*" >&2; exit 1; }
 load() { # <id>: its folder, and what start wrote down
   dir=$state/${1:?which assignment?}
   [ -f "$dir/meta.json" ] || fail "no assignment $1"
-  { read -r action; read -r workspace; read -r repo; read -r base; read -r run; read -r kind; } \
-    < <(jq -r '.action, .workspace, .repo, .base, .run, .kind' "$dir/meta.json")
+  { read -r action; read -r workspace; read -r top; read -r run; read -r kind; } \
+    < <(jq -r '.action, .workspace, .repo, .run, .kind' "$dir/meta.json")
+  paths=()
+  while IFS=$'\t' read -r path base; do
+    paths+=("$path")
+    bases[$path]=$base
+  done < <(jq -r '.repos[] | [.path, .base] | @tsv' "$dir/meta.json")
   ref=refs/assign/$1
+}
+
+# An assignment's repositories are paths in the one it was given to (top): those it holds, then "." for itself, last
+# because it pins the others. use makes one of them the repository the functions below work in.
+declare -A bases=()
+use() { # <path>
+  path=$1 repo=$top base=${bases[$1]-} where=
+  [ "$1" = . ] || repo=$top/$1 where="$1: "
+}
+
+# A tree of top with its pins replaced by these, or without pins: two trees then differ only in top's own files.
+repin() { # <tree> [<path>=<commit>]...
+  local index one
+  [ ${#paths[@]} -gt 1 ] || { echo "$1"; return; }
+  index=$(mktemp -u)
+  GIT_INDEX_FILE=$index git -C "$top" read-tree "$1"
+  for one in "${paths[@]}"; do
+    [ "$one" = . ] || GIT_INDEX_FILE=$index git -C "$top" update-index --force-remove -- "$one"
+  done
+  for one in "${@:2}"; do
+    GIT_INDEX_FILE=$index git -C "$top" update-index --add --cacheinfo "160000,${one##*=},${one%=*}"
+  done
+  GIT_INDEX_FILE=$index git -C "$top" write-tree
+  rm -f "$index"
 }
 
 # The files as they are on disk, new ones included and ignored ones not, as a tree. Your index is only read.
@@ -57,54 +91,82 @@ open_under() { # <target> <kind>
 }
 
 start() {
-  local head tree id work prompt brief kind actions snapshot=
-  action=${1:?which action?} workspace=$PWD
-  repo=$(git -C "${2:?which repository?}" rev-parse --show-toplevel)
-  head=$(git -C "$repo" rev-parse --verify -q HEAD) || fail "$repo has no commits yet"
-  [ ! -f "$repo/.gitmodules" ] || fail "$(basename "$repo") holds other repositories: assign to one of them"
-  for meta in "$state"/*/meta.json; do
-    [ ! -f "$meta" ] || [ "$(jq -r .repo "$meta")" != "$repo" ] ||
-      fail "$(basename "$repo") already has an assignment: accept or drop it first"
+  local head tree id work prompt brief kind actions meta busy scope finish snapshot= pins=() snapshots=()
+  action=${1:?which action?} workspace=$PWD run=
+  top=$(git -C "${2:?which repository?}" rev-parse --show-toplevel)
+  git -C "$top" rev-parse --verify -q HEAD >/dev/null || fail "$top has no commits yet"
+  mapfile -t paths < <(git -C "$top" submodule --quiet foreach 'echo "$sm_path"' && echo .)
+  [ "$(git -C "$top" ls-files -s | grep -c ^160000)" = $((${#paths[@]} - 1)) ] ||
+    fail "a repository in $(basename "$top") isn't checked out: git submodule update --init"
+  busy=$(cat "$state"/*/meta.json 2>/dev/null | jq -r '.repo as $top | .repos[].path | if . == "." then $top else "\($top)/\(.)" end') || true
+  for path in "${paths[@]}"; do
+    use "$path"
+    ! grep -qxF "$repo" <<<"$busy" || fail "$(basename "$repo") already has an assignment: accept or drop it first"
+    git -C "$repo" symbolic-ref -q HEAD >/dev/null || fail "$(basename "$repo") is on no branch, so a commit there would get lost"
   done
   kind=charter
   clearhead show action "$action" >/dev/null 2>&1 && kind=action
   brief=$("$make_brief" "$action") || fail "that $kind has no brief"
   actions=$(open_under "$action" "$kind") && [ "$actions" != "[]" ] || fail "that $kind has nothing open"
-  tree=$(files_now)
-  base=$head
-  [ "$tree" = "$(git -C "$repo" rev-parse "$head^{tree}")" ] ||
-    {
-      base=$(git -C "$repo" commit-tree "$tree" -p "$head" -m "Files as they were when this was assigned")
-      snapshot="
-The newest commit you start from is a snapshot of work that isn't committed yet (git show HEAD). Build on it, but don't
-write that it was already there: say what relies on it.
-"
+  for path in "${paths[@]}"; do
+    use "$path"
+    head=$(git -C "$repo" rev-parse HEAD)
+    tree=$(files_now)
+    [ "$path" != . ] || tree=$(repin "$tree" "${pins[@]}")
+    bases[$path]=$head
+    [ "$tree" = "$(git -C "$repo" rev-parse "$head^{tree}")" ] || {
+      bases[$path]=$(git -C "$repo" commit-tree "$tree" -p "$head" -m "Files as they were when this was assigned")
+      snapshots+=("$(basename "$repo")")
     }
+    [ "$path" = . ] || pins+=("$path=${bases[$path]}")
+  done
+  [ ${#snapshots[@]} = 0 ] || snapshot="
+The newest commit you start from in ${snapshots[*]} is a snapshot of work that isn't committed yet (git show HEAD).
+Build on it, but don't write that it was already there: say what relies on it.
+"
+  scope="Do that and nothing else, in this repository, and keep the closing report short."
+  finish="finish with a single commit whose message says what
+changes for a user, what you checked and what you didn't."
+  [ ${#paths[@]} = 1 ] || {
+    scope="Do that and nothing else, and keep the closing report short.
+
+It may cross repositories: this one holds ${paths[*]:0:${#paths[@]}-1}. Change only the ones it needs, and run the
+checks of each one you change. Where one uses a published release of another, only a person can publish it: do what
+comes before the release, and say what is left for after it."
+    finish="finish with a single commit in each
+repository you changed, and then one in this repository that moves its pins to them, with its own changes if it has any.
+Each message says what changes for a user, what you checked and what you didn't."
+  }
 
   id=$(date +%Y%m%d-%H%M%S)
-  dir=$state/$id
+  dir=$state/$id ref=refs/assign/$id
   mkdir -p "$state"
   mkdir "$dir"
-  # The sandbox clones a repository at its HEAD and names its tools after the folder.
-  work=$dir/$(basename "$repo")
-  trap 'git -C "$repo" worktree remove --force "$work" 2>/dev/null; rm -rf "$dir"' EXIT
-  git -C "$repo" worktree add -q --detach --no-checkout "$work" "$base"
+  # The sandbox clones a repository at its HEAD, with those it holds, and names its tools after the folder.
+  work=$dir/$(basename "$top")
+  trap forget EXIT
+  git -C "$top" worktree add -q --detach --no-checkout "$work" "${bases[.]}"
+  [ ${#paths[@]} = 1 ] || git -C "$work" read-tree HEAD # where the sandbox looks for what it holds
+  for path in "${paths[@]}"; do
+    [ "$path" = . ] || git -C "$top/$path" worktree add -q --detach --no-checkout "$work/$path" "${bases[$path]}"
+  done
   prompt=$dir/prompt.md
   cat >"$prompt" <<END
-Run kind: work. The brief below is a ClearHead $kind and everything open under it. Do that and nothing else, in this
-repository, and keep the closing report short.
+Run kind: work. The brief below is a ClearHead $kind and everything open under it. $scope
 
-Work through the open actions, each after the ones it waits for (<). Leave an action open when it needs another
-repository or a person (+human), or can't be done without guessing, and say which and why in the closing report. Stop
-while the change is still small enough to read in one sitting. If nothing can be done, commit nothing.
+Work through the open actions, each after the ones it waits for (<). Leave an action open when it needs a repository
+that isn't here or a person (+human), or can't be done without guessing, and say which and why in the closing report.
+Stop while the change is still small enough to read in one sitting. If nothing can be done, commit nothing.
 
 Someone may follow along in a log with one line for each command, and stop you to say something. So give every command
 a description of what it is for, change files with your edit tool, where the log shows the difference, and run each
 check as a command of its own that fails when the check does (no pipe, or set -o pipefail).
 
-Someone reads the result as one commit without having watched you, so finish with a single commit whose message says what
-changes for a user, what you checked and what you didn't. Leave .clearhead/ alone. End the message with one line for each
-action that is now finished, whole and checked, also when it turned out to be done before you started:
+Someone reads the result without having watched you, so $finish
+Leave .clearhead/ alone: actions are completed when your work is kept. Where a repository's own instructions for a run
+say otherwise about commits or actions, this message goes first, and that is no conflict to stop for. End the last
+message with one line for each action that is now finished, whole and checked, also when it turned out to be done before
+you started:
 Completes: urn:uuid:<the id after its #>
 An action with something open under it isn't finished.
 $snapshot
@@ -113,8 +175,9 @@ $brief
 END
   run=$(cd "$work" && agent-run --label "$action" --prompt "$prompt" 2>"$dir/start.log") ||
     fail "the agent didn't start: $(tail -n 2 "$dir/start.log")"
-  jq -n --arg id "$id" --arg action "$action" --arg workspace "$workspace" --arg repo "$repo" --arg base "$base" \
-    --arg run "$run" --arg kind "$kind" '$ARGS.named' >"$dir/meta.json"
+  for path in "${paths[@]}"; do jq -n --arg path "$path" --arg base "${bases[$path]}" '$ARGS.named'; done |
+    jq -s --arg id "$id" --arg action "$action" --arg workspace "$workspace" --arg repo "$top" --arg run "$run" \
+      --arg kind "$kind" '$ARGS.named + {repos: .}' >"$dir/meta.json"
   echo "$actions" >"$dir/actions.json"
   trap - EXIT
   [ "$kind" = charter ] || clearhead update action "$action" --state in-progress >/dev/null ||
@@ -122,9 +185,9 @@ END
   echo "$id"
 }
 
-# Which of the actions a commit message finishes: the ones it names, unless something under them stays open. An action
+# Which of the actions the commit messages finish: the ones it names, unless something under them stays open. An action
 # with nothing under it that was assigned by itself is what the commit is, so it needs no naming.
-finished() { # <message>
+finished() { # <messages>
   grep -oiE '^Completes: *(urn:uuid:|#)?[^ ]+' <<<"$1" | sed -E 's/^[^:]*: *(urn:uuid:|#)?//' | jq -cRs \
     --arg kind "$kind" --slurpfile actions "$dir/actions.json" '
     split("\n") as $named | $actions[0] as $all | ($kind == "action" and ($all | length) == 1) as $alone
@@ -133,7 +196,7 @@ finished() { # <message>
         | $one + {done: ($alone or all($one, $under[]; .id | IN($named[])))}]'
 }
 
-# Whatever the agent committed becomes one commit on the files it started from. Being told something starts another
+# Whatever the agent committed becomes one commit in each repository, on the files it started from. Being told something starts another
 # session, and then what the one before it left isn't the result: look again.
 collect() {
   collected=
@@ -144,30 +207,55 @@ collect() {
 }
 
 collect_session() {
-  local branch=agent/${run%/*} work session note message commit=
-  work=$dir/$(basename "$repo")
+  local session note
   agent-result "$run" --wait >"$dir/result.json" || true
   session=$(jq -r 'if .state == "finished" and .ok then "ok" else .outcome // .state // "unknown" end' "$dir/result.json")
   note=$(jq -r '.closing // ""' "$dir/result.json")
-  (cd "$work" && agent-harvest "${run%/*}") >"$dir/harvest.log" 2>&1 || session="harvest failed"
-  if [ "$session" = ok ] && git -C "$repo" rev-parse -q --verify "refs/heads/$branch" >/dev/null &&
-    ! git -C "$repo" diff --quiet "$base" "$branch"; then
-    message=$(git -C "$repo" log --reverse --format=%B "$base..$branch" |
-      git interpret-trailers --if-exists doNothing --trailer "Intent: $action")
-    commit=$(git -C "$repo" commit-tree "$branch^{tree}" -p "$base" -m "$message")
-    jq -n --arg commit "$commit" --arg subject "$(git -C "$repo" show -s --format=%s "$commit")" \
-      --argjson actions "$(finished "$message")" '{state: "ready"} + $ARGS.named' >"$dir/done.tmp"
+  (cd "$dir/$(basename "$top")" && agent-harvest "${run%/*}") >"$dir/harvest.log" 2>&1 || session="harvest failed"
+  : >"$dir/commits"
+  : >"$dir/messages"
+  [ "$session" != ok ] || squash
+  if [ -s "$dir/commits" ]; then
+    jq -s --argjson actions "$(finished "$(cat "$dir/messages")")" \
+      '{state: "ready", commit: .[0].commit, subject: .[0].subject, commits: ., actions: $actions}' \
+      "$dir/commits" >"$dir/done.tmp"
   else
     [ "$session" = ok ] || note="the session ended with: $session. $note"
     jq -n --arg note "${note:-it finished without changing anything}" '{state: "failed"} + $ARGS.named' >"$dir/done.tmp"
   fi
   until mkdir "$dir/steering" 2>/dev/null; do sleep 0.2; done
   if [ "$run" = "$(jq -r .run "$dir/meta.json")" ]; then
-    [ -z "$commit" ] || git -C "$repo" update-ref "$ref" "$commit"
+    while IFS=$'\t' read -r repo commit; do
+      git -C "$repo" update-ref "$ref" "$commit"
+    done < <(jq -r '[.repo, .commit] | @tsv' "$dir/commits")
     mv "$dir/done.tmp" "$dir/done.json"
     collected=1
   fi
   rmdir "$dir/steering"
+}
+
+# One commit for each repository that changed, written to $dir/commits as JSON, and what the agent wrote to $dir/messages.
+squash() {
+  local branch=refs/heads/agent/${run%/*} from tree message commit pins=() moved=()
+  for path in "${paths[@]}"; do
+    use "$path"
+    from=$base
+    ! git -C "$repo" rev-parse -q --verify "$branch" >/dev/null || from=$branch
+    tree=$(git -C "$repo" rev-parse "$from^{tree}")
+    [ "$path" != . ] || tree=$(repin "$tree" "${pins[@]}") # it pinned its own commits, which become these
+    message=$(git -C "$repo" log --reverse --format=%B "$base..$from")
+    commit=
+    if [ "$tree" != "$(git -C "$repo" rev-parse "$base^{tree}")" ]; then
+      [ -n "$message" ] || message="chore(pins): move ${moved[*]}"
+      commit=$(git interpret-trailers --if-exists doNothing --trailer "Intent: $action" <<<"$message" |
+        git -C "$repo" commit-tree "$tree" -p "$base")
+      jq -nc --arg path "$path" --arg repo "$repo" --arg commit "$commit" \
+        --arg subject "$(git -C "$repo" show -s --format=%s "$commit")" '$ARGS.named' >>"$dir/commits"
+      moved+=("$path")
+    fi
+    printf '%s\n' "$message" >>"$dir/messages"
+    [ "$path" = . ] || pins+=("$path=${commit:-$base}")
+  done
 }
 
 wait_for() {
@@ -189,12 +277,12 @@ steer() {
   next=$(agent-run --in "${run%/*}" --continue --prompt "$message
 
 (This was said by the person you work for, reading along. A command that was running may have been cut off, so check
-how things stand. Then go on with the task with this in mind. The rest still holds: finish with a single commit, so
-amend the one you made, if any, message and Completes: lines included.)" 2>"$dir/steer.log") ||
+how things stand. Then go on with the task with this in mind. The rest still holds: finish with a single commit in each
+repository you changed, so amend the one you made there, if any, message and Completes: lines included.)" 2>"$dir/steer.log") ||
     fail "$(tail -n 1 "$dir/steer.log" | sed 's/^agent-run > //')"
   jq --arg run "$next" --arg message "$message" '.run = $run | .said += [$message]' "$dir/meta.json" >"$dir/meta.tmp"
   rm -f "$dir/done.json"
-  git -C "$repo" update-ref -d "$ref"
+  for path in "${paths[@]}"; do git -C "$top/$path" update-ref -d "$ref"; done
   mv "$dir/meta.tmp" "$dir/meta.json"
 }
 
@@ -210,33 +298,95 @@ onto() { # <tree> <what it is, for the refusal>
   if out=$(git -C "$repo" merge-tree --write-tree --name-only --no-messages --merge-base="$base" "$1" "$commit"); then
     echo "$out"
   else
-    fail "$2: $(tail -n +2 <<<"$out" | paste -sd ' '). Nothing was changed"
+    fail "$where$2: $(tail -n +2 <<<"$out" | paste -sd ' '). Nothing was changed"
   fi
 }
 patch() { git -C "$repo" diff --binary --full-index --no-renames --no-ext-diff --no-textconv --no-color "$1" "$2"; }
 put() { git -C "$repo" apply --allow-empty --whitespace=nowarn "$@"; }
 
-accept() {
-  local head index files new_head new_index new_files landed actions one left
-  load "$1"
-  commit=$(git -C "$repo" rev-parse -q --verify "$ref") || fail "there is no commit to accept"
+# Works out what keeping the change does to one repository, and writes nothing there: three versions can differ, what is
+# committed, what is staged and what is on disk, and it has to fit all of them.
+plan() {
+  local head index files new_files new_head new_index other pin
+  commit=$(git -C "$repo" rev-parse -q --verify "$ref") || return 0 # it didn't change this one
   head=$(git -C "$repo" rev-parse HEAD)
-  index=$(git -C "$repo" write-tree 2>/dev/null) || fail "git can't read what is staged: finish a merge, or wait for git"
+  index=$(git -C "$repo" write-tree 2>/dev/null) ||
+    fail "${where}git can't read what is staged: finish a merge, or wait for git"
+  heads[$path]=$head indexes[$path]=$index
   files=$(files_now)
-  # Three versions can differ: what is committed, what is staged and what is on disk. It has to fit all of them.
-  new_files=$(onto "$files" "you changed the same lines since")
-  new_head=$(onto "$head^{tree}" "it builds on work you haven't committed yet, so commit that first")
-  new_index=$(onto "$index" "it doesn't fit what you have staged")
-  landed=$(git -C "$repo" show -s --format=%B "$commit" | git -C "$repo" commit-tree "$new_head" -p "$head")
-  patch "$files" "$new_files" >"$dir/files.patch"
-  patch "$index" "$new_index" >"$dir/index.patch"
-  put --check --cached "$dir/index.patch" || fail "it doesn't fit what you have staged. Nothing was changed"
-  put "$dir/files.patch" || fail "a file is in the way. Nothing was changed" # checks everything before it writes
-  if ! put --cached "$dir/index.patch" || ! git -C "$repo" update-ref -m "assign: $action" HEAD "$landed" "$head"; then
-    put -R "$dir/files.patch"
-    git -C "$repo" read-tree "$index" || true # when the index was locked, it never changed
-    fail "the repository changed at the same moment. Nothing was changed, try again"
+  if [ "$path" = . ]; then # the pins are set below, whatever they were
+    files=$(repin "$files") head=$(repin "$head^{tree}") index=$(repin "$index")
+    base=$(repin "$base^{tree}") commit=$(repin "$commit^{tree}")
+  else
+    head=$head^{tree}
   fi
+  new_files=$(onto "$files" "you changed the same lines since")
+  new_head=$(onto "$head" "it builds on work you haven't committed yet, so commit that first")
+  new_index=$(onto "$index" "it doesn't fit what you have staged")
+  if [ "$path" = . ]; then
+    local pins=()
+    for other in "${!landed[@]}"; do pins+=("$other=${landed[$other]}"); done
+    for other in "${paths[@]}"; do
+      [ "$other" = . ] || [ -n "${landed[$other]-}" ] || ! pin=$(git -C "$repo" rev-parse -q --verify "HEAD:$other") ||
+        pins+=("$other=$pin")
+    done
+    new_head=$(repin "$new_head" "${pins[@]}")
+  fi
+  landed[$path]=$(git -C "$repo" show -s --format=%B "$ref" |
+    git -C "$repo" commit-tree "$new_head" -p "${heads[$path]}")
+  mkdir -p "$dir/plan/$path"
+  patch "$files" "$new_files" >"$dir/plan/$path/files.patch"
+  patch "$index" "$new_index" >"$dir/plan/$path/index.patch"
+  put --check --cached "$dir/plan/$path/index.patch" || fail "${where}it doesn't fit what you have staged. Nothing was changed"
+  put --check "$dir/plan/$path/files.patch" || fail "${where}a file is in the way. Nothing was changed"
+}
+
+carry_out() { # one repository, all of it or nothing
+  put "$dir/plan/$path/files.patch" || return 1
+  if put --cached "$dir/plan/$path/index.patch" && { [ "$path" != . ] || stage_pins; } &&
+    git -C "$repo" update-ref -m "assign: $action" HEAD "${landed[$path]}" "${heads[$path]}"; then
+    return 0
+  fi
+  put -R "$dir/plan/$path/files.patch"
+  git -C "$repo" read-tree "${indexes[$path]}" || true # when the index was locked, it never changed
+  return 1
+}
+
+stage_pins() {
+  local other
+  for other in "${!landed[@]}"; do
+    [ "$other" = . ] || git -C "$top" update-index --add --cacheinfo "160000,${landed[$other]},$other" || return 1
+  done
+}
+
+take_back() { # one repository that was carried out
+  put -R "$dir/plan/$path/files.patch" && git -C "$repo" read-tree "${indexes[$path]}" &&
+    git -C "$repo" update-ref -m "assign: taken back" HEAD "${heads[$path]}" "${landed[$path]}"
+}
+
+accept() {
+  local actions one left stuck= carried=()
+  load "$1"
+  declare -A heads=() indexes=() landed=()
+  rm -rf "$dir/plan"
+  for path in "${paths[@]}"; do
+    use "$path"
+    plan
+  done
+  [ ${#landed[@]} -gt 0 ] || fail "there is no commit to accept"
+  for path in "${paths[@]}"; do
+    [ -n "${landed[$path]-}" ] || continue
+    use "$path"
+    if ! carry_out; then
+      for one in "${carried[@]}"; do
+        use "$one"
+        take_back || stuck="$stuck $repo"
+      done
+      [ -z "$stuck" ] || fail "a repository changed at the same moment, and the change is still in:$stuck"
+      fail "the repository changed at the same moment. Nothing was changed, try again"
+    fi
+    carried+=("$path")
+  done
   actions=$(jq -c .actions "$dir/done.json")
   forget
   for one in $(jq -r 'reverse[] | select(.done) | .id' <<<"$actions"); do # what is under an action goes first
@@ -245,14 +395,17 @@ accept() {
   done
   left=$(jq -r 'map(select(.done | not)) | if length == 0 then empty else "Still open: \(length)" end' <<<"$actions")
   [ -z "$left" ] || echo "$left" >&2
-  echo "$landed"
+  for path in "${carried[@]}"; do echo "${landed[$path]}"; done
 }
 
 forget() {
-  git -C "$repo" worktree remove --force "$dir/$(basename "$repo")" 2>/dev/null || true
-  git -C "$repo" worktree prune
-  git -C "$repo" update-ref -d "$ref"
-  git -C "$repo" update-ref -d "refs/heads/agent/${run%/*}"
+  for path in "${paths[@]}"; do # those it holds first: their folders are inside its own
+    use "$path"
+    git -C "$repo" worktree remove --force "$dir/$(basename "$top")${repo#"$top"}" 2>/dev/null || true
+    git -C "$repo" worktree prune
+    git -C "$repo" update-ref -d "$ref"
+    [ -z "$run" ] || git -C "$repo" update-ref -d "refs/heads/agent/${run%/*}"
+  done
   rm -rf "$dir"
 }
 
@@ -277,8 +430,8 @@ list() {
     # Nobody may have been waiting when it ended, as when the editor was closed: find out now.
     [ ! -f "$meta" ] || [ -f "${meta%/*}/done.json" ] || ! ended "$(jq -r .run "$meta")" ||
       (wait_for "$(basename "${meta%/*}")") >/dev/null 2>&1 || true
-    [ ! -f "$meta" ] || jq -c --arg state "$(jq -r .state "${meta%/*}/done.json" 2>/dev/null)" \
-      '. + {state: (if $state == "" then "working" else $state end)}' "$meta"
+    [ ! -f "$meta" ] || jq -c --slurpfile done <(cat "${meta%/*}/done.json" 2>/dev/null) \
+      '. + {state: ($done[0].state // "working"), commits: ($done[0].commits // [] | length)}' "$meta"
   done | jq -cs .
 }
 

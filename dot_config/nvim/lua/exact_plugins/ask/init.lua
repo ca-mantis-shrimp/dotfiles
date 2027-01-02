@@ -2,8 +2,9 @@
 -- Ask answers with places to look: a mark waits where you asked, and nothing opens until you follow it (trail.lua).
 -- Edit changes this one file directly, as one undo step, and marks what it changed (edit.lua). One at a time per file,
 -- in as many files as you like; the statusline counts what is running and what is ready.
--- Assign hands an action or a charter, with everything open under it, to an agent, which brings back one commit to read (assign.lua), read in one tab with
--- the log of how it was made (review.lua, log.lua), where you can also say something to the agent.
+-- Assign hands an action or a charter, with everything open under it, to an agent, which brings back a commit in each
+-- repository it changed (assign.lua). You read them in one tab with the log of how they were made (review.lua, log.lua),
+-- where you can also say something to the agent.
 --
 -- Keys and workflow: :help ask (doc/ask.txt)
 --
@@ -74,9 +75,13 @@ local function project_of(buf)
   return root, name and vim.fs.relpath(root, name)
 end
 
+local function commits(number)
+  return number == 1 and "1 commit" or number .. " commits"
+end
+
 local function count(ask)
   if ask.commit then
-    return "1 commit"
+    return commits(#ask.commits)
   end
   local n = #(ask.changes or ask.stops)
   return ("%d %s%s"):format(n, ask.changes and "change" or "place", n == 1 and "" or "s")
@@ -233,7 +238,7 @@ local function settle(ask, decision)
 end
 
 local function turn_down(ask)
-  local question = ask.state == "asking" and "Stop the agent and lose its work?" or "Turn this commit down and lose it?"
+  local question = ask.state == "asking" and "Stop the agent and lose its work?" or "Turn this down and lose it?"
   if
     not ask.settling
     and not ask.steering
@@ -248,7 +253,7 @@ local function accept(ask)
   if ask ~= shown or view ~= "diff" then
     return vim.notify("Read it first: <leader>f")
   end
-  local unsaved = assign.unsaved(ask.repo, ask.commit)
+  local unsaved = assign.unsaved(ask.commits)
   if vim.bo[ask.buf].modified then
     table.insert(unsaved, ask.file)
   end
@@ -382,9 +387,9 @@ local function mark_action(ask, buf)
   ask.mark = api.nvim_buf_set_extmark(buf, ns, row, 0, { id = ask.mark, end_row = row })
   local shown = {
     asking = "… working",
-    ready = "● 1 commit",
+    ready = ask.commit and "● " .. count(ask),
     failed = "✗ assign failed",
-    seen = "○ 1 commit",
+    seen = ask.commit and "○ " .. count(ask),
   }
   label(ask, shown[ask.state], ask.state == "seen" and "AskSeen" or ask.state == "failed" and "DiagnosticWarn" or nil)
 end
@@ -432,6 +437,7 @@ local function wait_for(ask)
     local ok, reply = pcall(vim.json.decode, result.stdout)
     if ok and reply.state == "ready" then
       ask.commit, ask.subject, ask.note, ask.actions = reply.commit, reply.subject, reply.note, reply.actions
+      ask.commits = reply.commits
       return finish(ask)
     end
     finish(ask, ok and reply.note or vim.trim(result.stderr))
@@ -514,13 +520,17 @@ function M.list()
     if not api.nvim_win_is_valid(win) then
       return
     end
-    local shown = { working = "… working", ready = "● 1 commit", failed = "✗ failed" }
+    local shown = { working = "… working", failed = "✗ failed" }
     local items = vim.tbl_map(function(one)
       local place = assign.find(one.workspace, one.action) or {}
       return {
         filename = place.file,
         lnum = place.row and place.row + 1 or nil,
-        text = ("%s  %s  (%s)"):format(shown[one.state], place.name or one.action, vim.fs.basename(one.repo)),
+        text = ("%s  %s  (%s)"):format(
+          shown[one.state] or "● " .. commits(one.commits),
+          place.name or one.action,
+          vim.fs.basename(one.repo)
+        ),
       }
     end, listed)
     vim.fn.setloclist(win, {}, " ", { title = "Assigned", items = items })
