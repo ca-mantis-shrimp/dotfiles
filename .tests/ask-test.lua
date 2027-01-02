@@ -349,6 +349,7 @@ put("bin/assign", {
   'cd "$(dirname "$0")/.." && echo "$*" >>assign.log',
   "case $1 in",
   "list) cat assign.list ;;",
+  'next) cat assign.next 2>/dev/null || echo \'{"state":"none"}\' ;;',
   "start) sed -i 's/^\\[ \\]/[-]/' x.actions; echo id1 ;;",
   'wait) while [ ! -s "assign.reply" ]; do sleep 0.02; done; cat assign.reply ;;',
   'sessions) cat assign.sessions 2>/dev/null || printf \'[{"path":"%s","said":null}]\' "$PWD/session.jsonl" ;;',
@@ -398,6 +399,7 @@ local function assigned(reply, listed)
   put("assign.log", {})
   fn.writefile({}, root .. "/assign.refusal")
   fn.delete(root .. "/assign.sessions")
+  fn.delete(root .. "/assign.next")
   put("assign.reply", { reply })
   if reply == "" then
     fn.writefile({}, root .. "/assign.reply")
@@ -846,6 +848,76 @@ test("everything assigned is listed at its action, also in files that aren't ope
   assert(vim.wait(5000, function()
     return notices[#notices] == "Nothing is assigned"
   end, 10))
+end)
+
+-- Steps of "Something else" on line 1: "Do it" on line 2, then one on line 3.
+local whole, third = "urn:uuid:01a2a1d2-0000-7000-8000-000000000000", "01a2a1d2-0000-7000-8000-000000000003"
+local function step(id, name, number)
+  put("assign.next", {
+    vim.json.encode({
+      state = "ready",
+      step = { id = id, name = name },
+      repo = root .. "/code",
+      number = number,
+      of = 3,
+    }),
+  })
+end
+local function steps()
+  fn.writefile({ "    >[ ] Then this +code #" .. third }, root .. "/x.actions", "a")
+  vim.cmd("silent edit!")
+  vim.bo.filetype = "actions"
+  api.nvim_win_set_cursor(0, { 1, 0 })
+  step(uuid, "Do it", 1)
+end
+
+test("a sequential action starts its next step, and keeping that starts the one after", function()
+  assigned(ready)
+  steps()
+  picked = "nothing is asked"
+  ask.assign()
+  assert(logged(("start urn:uuid:%s %s/code %s"):format(uuid, root, whole)))
+  until_mark("● 1 commit")
+  assert(vim.list_contains(notices, "Step 1 of 3, in code: Do it"))
+  assert(mark_at(1) == nil, "the whole has no mark of its own")
+  step(third, "Then this", 2)
+  api.nvim_win_set_cursor(0, { 2, 0 })
+  ask.follow()
+  assert(vim.wo[0].winbar:find("keep it, and start the next step", 1, true), vim.wo[0].winbar)
+  ask.dismiss()
+  assert(logged(("start urn:uuid:%s %s/code %s"):format(third, root, whole)))
+  assert(vim.wait(5000, function()
+    return mark_at(3) == "● 1 commit"
+  end, 10))
+  put("assign.next", { '{"state":"person","note":"yours: Publish"}' })
+  api.nvim_win_set_cursor(0, { 3, 0 })
+  ask.follow()
+  ask.dismiss()
+  assert(vim.wait(5000, function()
+    return notices[#notices] == "yours: Publish"
+  end, 10))
+  picked = "code"
+end)
+
+test("a step picked up after a restart still goes on to the next, and turning it down doesn't", function()
+  local listed = { { id = "id7", action = "urn:uuid:" .. uuid, repo = root .. "/code", chain = whole } }
+  assigned(ready, vim.json.encode(listed))
+  steps()
+  until_mark("● 1 commit")
+  step(third, "Then this", 2)
+  api.nvim_win_set_cursor(0, { 2, 0 })
+  choice = 1
+  ask.revert()
+  assert(logged("drop id7"))
+  vim.wait(300)
+  assert(not vim.list_contains(fn.readfile(root .. "/assign.log"), "next " .. whole))
+  put("assign.log", {})
+  vim.cmd("silent edit!")
+  until_mark("● 1 commit")
+  api.nvim_win_set_cursor(0, { 2, 0 })
+  ask.follow()
+  ask.dismiss()
+  assert(logged(("start urn:uuid:%s %s/code %s"):format(third, root, whole)))
 end)
 
 test("a charter is assigned from its document, and its mark sits on the title", function()

@@ -10,6 +10,19 @@ function M.run(args, cwd, done)
   end
 end
 
+-- The step of a sequential action to take now, as `assign next` gives it, or nil and why it can't be told. You wait for
+-- it, a tenth of a second, so that what it asks you next comes while you are still there.
+function M.next(root, action)
+  local command = vim.list_extend(vim.list_slice(M.command), { "next", action })
+  local started, job = pcall(vim.system, command, { cwd = root, text = true })
+  local result = started and job:wait() or { code = 1, stderr = job }
+  local ok, next = pcall(vim.json.decode, result.stdout or "")
+  if result.code ~= 0 or not ok then
+    return nil, vim.trim(result.stderr)
+  end
+  return next
+end
+
 -- A charter's document names its id at the top, between two lines of dashes.
 local function charter_id(lines)
   for number, line in ipairs(lines) do

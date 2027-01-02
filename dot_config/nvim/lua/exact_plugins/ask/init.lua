@@ -18,6 +18,7 @@ local api = vim.api
 local ns = api.nvim_create_namespace("ask")
 local M = { command = { "ask-about", "claude" }, timeout = 5 * 60 * 1000 }
 local asks, following = {}, nil
+local take_step -- starts the next step of a sequential action
 
 api.nvim_set_hl(0, "AskMark", { default = true, link = "Special" })
 api.nvim_set_hl(0, "AskSeen", { default = true, link = "Comment" })
@@ -233,6 +234,9 @@ local function settle(ask, decision)
       vim.notify(
         ("In %s: %s"):format(vim.fs.basename(ask.repo), ask.subject) .. (warning ~= "" and "\n" .. warning or "")
       )
+      if ask.chain then
+        take_step(ask.buf, ask.chain)
+      end
     end
   end)
 end
@@ -492,6 +496,7 @@ local function pick_up(buf, listed)
     if row and not known then
       local root, file = project_of(buf)
       local ask = { verb = "assign", id = one.id, action = one.action, repo = one.repo, state = "asking" }
+      ask.chain = one.chain
       ask.root, ask.file, ask.question = root, file, assign.name(buf, row)
       table.insert(asks, ask)
       mark_action(ask, buf)
@@ -539,7 +544,54 @@ function M.list()
   end)
 end
 
--- Hand the action under the cursor, or the charter you are in, to an agent.
+local function is_assigned(action)
+  return vim.iter(asks):any(function(ask)
+    return ask.action == action
+  end)
+end
+
+local function hand_over(buf, action, repo, chain)
+  local root, file = project_of(buf)
+  local ask = { verb = "assign", action = action, root = root, file = file, repo = repo, chain = chain }
+  ask.state, ask.question = "asking", assign.name(buf, assign.row(buf, action) or 0)
+  table.insert(asks, ask)
+  mark_action(ask, buf)
+  reveal(ask)
+  assign.run({ "start", action, repo, chain }, root, function(result)
+    if result.code ~= 0 then
+      return finish(ask, vim.trim(result.stderr))
+    end
+    ask.id = vim.trim(result.stdout)
+    if not vim.list_contains(asks, ask) then -- you dropped it before it had an id
+      return assign.run({ "drop", ask.id }, root, reload)
+    end
+    reload() -- its action is in progress now
+    wait_for(ask)
+  end)
+end
+
+-- Start the next step of a sequential action whose steps name their repository, or say why not. Any other action is
+-- for `otherwise`.
+function take_step(buf, chain, otherwise)
+  local next, problem = assign.next((project_of(buf)), chain)
+  if not next then
+    return vim.notify("Can't tell what comes next: " .. problem, vim.log.levels.WARN)
+  end
+  if next.state == "none" then
+    return otherwise and otherwise()
+  end
+  if next.state ~= "ready" then
+    return vim.notify(next.note)
+  end
+  local action = "urn:uuid:" .. next.step.id
+  if not is_assigned(action) then
+    local where = vim.fs.basename(next.repo)
+    vim.notify(("Step %d of %d, in %s: %s"):format(next.number, next.of, where, next.step.name))
+    hand_over(buf, action, next.repo, chain)
+  end
+end
+
+-- Hand the action under the cursor, or the charter you are in, to an agent. A sequential action goes step by step.
 function M.assign()
   local buf = api.nvim_get_current_buf()
   local action = assign.target(buf)
@@ -549,30 +601,18 @@ function M.assign()
   if vim.bo[buf].modified then
     return vim.notify("Save this first: the agent reads it from disk", vim.log.levels.WARN)
   end
-  local known = vim.iter(asks):find(function(ask)
-    return ask.action == action
-  end)
-  if known then
+  if is_assigned(action) then
     return vim.notify("That is already assigned")
   end
-  local root, file = project_of(buf)
-  assign.choose_repo(root, function(repo)
-    local ask = { verb = "assign", action = action, root = root, file = file, repo = repo, state = "asking" }
-    ask.question = assign.name(buf, assign.row(buf, action) or 0)
-    table.insert(asks, ask)
-    mark_action(ask, buf)
-    assign.run({ "start", action, repo }, root, function(result)
-      if result.code ~= 0 then
-        return finish(ask, vim.trim(result.stderr))
-      end
-      ask.id = vim.trim(result.stdout)
-      if not vim.list_contains(asks, ask) then -- you dropped it before it had an id
-        return assign.run({ "drop", ask.id }, root, reload)
-      end
-      reload() -- its action is in progress now
-      wait_for(ask)
+  local function whole()
+    assign.choose_repo((project_of(buf)), function(repo)
+      hand_over(buf, action, repo)
     end)
-  end)
+  end
+  if vim.bo[buf].filetype ~= "actions" then -- a charter
+    return whole()
+  end
+  take_step(buf, action, whole)
 end
 
 -- Opening or reloading an actions file or a charter: put the marks back, and pick up what was assigned before Neovim started.

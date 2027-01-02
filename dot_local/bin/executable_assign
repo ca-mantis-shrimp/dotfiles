@@ -2,7 +2,16 @@
 # Assign a ClearHead action or charter to an agent, and get one commit back to review, or one in each repository it
 # had to change.
 #
-#   assign start <target> <repo>   hand it over; prints an id. Run it in the workspace it belongs to.
+#   assign next <action>           for a sequential action (~) whose steps name their repository (+core): the step to take
+#                                  now, as JSON. Changes nothing. "state" is
+#                                    ready     {"step": {"id", "name"}, "repo", "number", "of"}: start it there
+#                                    person    it is +human, so it is yours; "note" says so
+#                                    stopped   it can't be started, and "note" says why
+#                                    finished  every step is done
+#                                    none      not such an action: start it as a whole
+#   assign start <target> <repo> [<action>]
+#                                  hand it over; prints an id. Run it in the workspace it belongs to. The last one is
+#                                  what it is a step of, which list gives back as "chain". Refuses what waits for another
 #   assign wait <id>               block until there is something to read; prints JSON:
 #                                  {"state": "ready", "commit": "...", "subject": "...", "note": "...",
 #                                  "commits": [{"path", "repo", "commit", "subject"}],
@@ -90,8 +99,49 @@ open_under() { # <target> <kind>
       [$all[] | select(if $charter == "" then .id == $id else .charter == $charter and .parentId == null end) | under(0)]'
 }
 
+# Steps are taken in the order of the file. One that is blocked or under way holds back those after it.
+next() {
+  local top repos path
+  action=${1:?which action?}
+  top=$(git rev-parse --show-toplevel)
+  repos=$({
+    echo "$top"
+    git config --file "$top/.gitmodules" --get-regexp 'path$' 2>/dev/null | while read -r _ path; do echo "$top/$path"; done ||
+      true # it holds none
+  } | jq -nR '[inputs | {key: (split("/") | last), value: .}] | from_entries')
+  clearhead read actions --format json | jq -ce --arg id "${action#urn:uuid:}" --argjson repos "$repos" '
+    def named: [.contexts[]? | select(in($repos))];
+    (.actions | map(select(.id == $id))[0]) as $whole
+    | [.actions[] | select(.parentId == $id)] as $steps
+    | ([$steps[] | .state == "completed" or .state == "cancelled"] | index(false)) as $at
+    | if $whole == null then empty
+      elif ($whole.sequentialChildren | not) or all($steps[]; named == []) then {state: "none"}
+      elif $at == null then {state: "finished", note: "every step of it is done: \($whole.name)"}
+      else $steps[$at] as $step | ($step | named) as $named
+        | {step: ($step | {id, name}), number: ($at + 1), of: ($steps | length)}
+          + if $step.state == "in_progress" then {state: "stopped", note: "\($step.name) is already in progress"}
+            elif $step.state == "blocked" then {state: "stopped", note: "\($step.name) is blocked"}
+            elif any($step.contexts[]?; . == "human") then {state: "person", note: "yours: \($step.name)"}
+            elif $named == [] then {state: "stopped", note:
+              "\($step.name) names no repository (\($repos | keys | map("+" + .) | join(", ")))"}
+            elif ($named | length) > 1 then {state: "stopped", note:
+              "\($step.name) names more than one repository: \($named | join(", "))"}
+            else {state: "ready", repo: $repos[$named[0]]} end
+      end' || fail "no action $action"
+}
+
+# The names of what an action still waits for: its own predecessors, the step before it, and what its parents wait for.
+waits_for() { # <action>
+  clearhead query raw --format json "PREFIX app: <https://clearhead.dev/vocab/app/v1#>
+    PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+    SELECT DISTINCT ?name WHERE {
+      <urn:uuid:${1#urn:uuid:}> app:waitsOn ?one . ?one rdfs:label ?name ; app:state ?state .
+      FILTER(?state NOT IN (app:Completed, app:Closed, app:Cancelled)) }" |
+    jq -r '[.results.bindings[].name.value] | join(", ")'
+}
+
 start() {
-  local head tree id work prompt brief kind actions meta busy scope finish snapshot= pins=() snapshots=()
+  local waits chain=${3-} head tree id work prompt brief kind actions meta busy scope finish snapshot= pins=() snapshots=()
   action=${1:?which action?} workspace=$PWD run=
   top=$(git -C "${2:?which repository?}" rev-parse --show-toplevel)
   git -C "$top" rev-parse --verify -q HEAD >/dev/null || fail "$top has no commits yet"
@@ -106,6 +156,10 @@ start() {
   done
   kind=charter
   clearhead show action "$action" >/dev/null 2>&1 && kind=action
+  [ "$kind" = charter ] || {
+    waits=$(waits_for "$action") || fail "can't tell what that waits for"
+    [ -z "$waits" ] || fail "that waits for: $waits"
+  }
   brief=$("$make_brief" "$action") || fail "that $kind has no brief"
   actions=$(open_under "$action" "$kind") && [ "$actions" != "[]" ] || fail "that $kind has nothing open"
   for path in "${paths[@]}"; do
@@ -177,7 +231,8 @@ END
     fail "the agent didn't start: $(tail -n 2 "$dir/start.log")"
   for path in "${paths[@]}"; do jq -n --arg path "$path" --arg base "${bases[$path]}" '$ARGS.named'; done |
     jq -s --arg id "$id" --arg action "$action" --arg workspace "$workspace" --arg repo "$top" --arg run "$run" \
-      --arg kind "$kind" '$ARGS.named + {repos: .}' >"$dir/meta.json"
+      --arg kind "$kind" --arg chain "$chain" \
+      '$ARGS.named + {repos: .} | if .chain == "" then del(.chain) else . end' >"$dir/meta.json"
   echo "$actions" >"$dir/actions.json"
   trap - EXIT
   [ "$kind" = charter ] || clearhead update action "$action" --state in-progress >/dev/null ||
@@ -436,6 +491,7 @@ list() {
 }
 
 case ${1-} in
+next) next "${2-}" ;;
 start) start "${@:2}" ;;
 wait) wait_for "${2-}" ;;
 watch) load "${2-}" && exec agent-follow "${run%/*}" ;;

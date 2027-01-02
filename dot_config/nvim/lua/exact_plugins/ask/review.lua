@@ -58,8 +58,8 @@ local function bar()
   if ask.steering then
     text = "… telling it"
   elseif open.view == "diff" then
-    text =
-      "<leader>F keep it   i ask for a change   <leader>x turn it down   gl how it got here   <leader>f decide later"
+    text = (ask.chain and "<leader>F keep it, and start the next step" or "<leader>F keep it")
+      .. "   i ask for a change   <leader>x turn it down   gl how it got here   <leader>f decide later"
   elseif ask.commit then
     text = "● finished   <leader>f read the commit"
   elseif ask.state == "failed" then

@@ -79,6 +79,24 @@ its pins to them. You read them below each other, and keep them all or turn
 them all down. Nothing is pushed. Where one repository uses a published
 release of another, the agent stops before that release: publishing is yours.
 
+Work in steps, one repository at a time                          *ask-steps*
+For a change that needs several commits in order, such as a rule, its release
+and then the code. Mark the action as sequential (~) and give each step the
+name of its repository, or +human when it is yours:
+
+  [ ] Name a zone in a time ~
+      >[ ] Decide how it looks +human
+      >[ ] Write the rule +specifications
+      >[ ] Release it +human
+      >[ ] Read it +clearhead-core
+
+|<leader>d| on the first line starts the next open step, in its repository.
+Keeping its commit completes that step and starts the one after. At a step of
+yours it stops and says so: complete it, and press |<leader>d| there again. Turning
+a step down stops too. Each agent is told what the steps before it decided
+(their notes) and committed (commits with their Intent: line), also elsewhere.
+|<leader>d| on a step assigns just that one, once what it waits for is done.
+
 ==============================================================================
 KEYS                                                                *ask-keys*
 
@@ -86,7 +104,8 @@ KEYS                                                                *ask-keys*
 <leader>K           Ask about this line                            *<leader>K*
 <leader>r{motion}   Edit these lines (also a selection)            *<leader>r*
 <leader>R           Edit at this line                              *<leader>R*
-<leader>d           Assign this action or charter                  *<leader>d*
+<leader>d           Assign this action or charter, or the next     *<leader>d*
+                    step of one that goes in steps: |ask-steps|
 <leader>D           List everything assigned and not decided yet,  *<leader>D*
                     in the location list, each at its action
 <leader>f           Follow the answer here or the next unread; again  *<leader>f*

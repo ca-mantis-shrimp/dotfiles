@@ -20,6 +20,7 @@ case "$*" in
 "show action"*) ;;
 "show charter"*) echo '{"charters": [{"alias": "plan", "id": "9"}]}' ;;
 "read actions"*) cat "$STUB/actions.json" ;;
+"query raw"*) cat "$STUB/waits" 2>/dev/null || echo '{"results": {"bindings": []}}' ;;
 *) echo "clearhead $*" >>"$LOG" ;;
 esac
 END
@@ -483,6 +484,69 @@ check refused "core is on no branch, so a commit there would get lost" "$("$assi
 new_family "one of them isn't checked out"
 git submodule --quiet deinit -f spec
 check refused "a repository in repo isn't checked out: git submodule update --init" "$("$assign" start urn:uuid:1 . 2>&1)"
+
+# A sequential action whose steps each name the repository they are for.
+steps() { # <jq that changes the steps>
+  jq -n "{actions: ([
+    {id: \"p\", name: \"all of it\", state: \"not_started\", sequentialChildren: true},
+    {id: \"s1\", name: \"decide\", state: \"completed\", parentId: \"p\", contexts: [\"human\"]},
+    {id: \"s2\", name: \"write it down\", state: \"not_started\", parentId: \"p\", contexts: [\"spec\", \"deep\"]},
+    {id: \"s3\", name: \"publish\", state: \"not_started\", parentId: \"p\", contexts: [\"human\", \"spec\"]},
+    {id: \"s4\", name: \"build it\", state: \"not_started\", parentId: \"p\", contexts: [\"core\"]}] | ${1:-.})}" >"$tmp/steps.json"
+  sed -i "s/actions.json/steps.json/" "$tmp/bin/clearhead"
+}
+next() { "$assign" next "urn:uuid:${1:-p}" | jq -r "$2"; }
+
+new_family "the next step of a sequential action, in the repository it names"
+steps
+check "which, and where" "ready s2 write it down $tmp/repo/spec 2 4" \
+  "$(next p '"\(.state) \(.step.id) \(.step.name) \(.repo) \(.number) \(.of)"')"
+steps '(.[2].state = "completed")'
+check "a person's step is theirs, also when it names a repository" "person s3 null yours: publish" "$(next p '"\(.state) \(.step.id) \(.repo) \(.note)"')"
+steps '(.[2].state = "in_progress")'
+check "one that is under way isn't started twice" "stopped write it down is already in progress" "$(next p '"\(.state) \(.note)"')"
+steps '(.[2].state = "blocked")'
+check "a blocked one holds back the rest" "stopped write it down is blocked" "$(next p '"\(.state) \(.note)"')"
+steps '(.[2].contexts = ["deep"])'
+check "one without a repository" "stopped write it down names no repository (+core, +nvim, +repo, +spec)" "$(next p '"\(.state) \(.note)"')"
+steps '(.[2].contexts = ["core", "spec"])'
+check "one with two" "stopped write it down names more than one repository: core, spec" "$(next p '"\(.state) \(.note)"')"
+steps 'map(if .id == "p" then . else .state = "completed" end)'
+check "the end" "finished every step of it is done: all of it" "$(next p '"\(.state) \(.note)"')"
+steps '(.[0].sequentialChildren = false)'
+check "not sequential: one agent gets all of it, as before" none "$(next p .state)"
+steps 'map(.contexts = null)'
+check "no step names a repository: the same" none "$(next p .state)"
+steps
+check "an action with nothing under it" none "$(next s4 .state)"
+check "an action that isn't there" "no action urn:uuid:zz" "$("$assign" next urn:uuid:zz 2>&1)"
+check "it changes nothing" "" "$(cat "$LOG")$(ls "$ASSIGN_STATE" 2>/dev/null)"
+
+new_repo "the same in a repository that holds no others"
+steps '(.[2].contexts = ["repo"])'
+check "which, and where" "ready $tmp/repo" "$(next p '"\(.state) \(.repo)"')"
+
+new_family "a step remembers what it is a step of"
+steps
+echo "sed -i s/^2$/two/ lines; $commit_all" >"$AGENT_DO"
+id=$("$assign" start urn:uuid:s2 spec urn:uuid:p)
+check listed "urn:uuid:s2 urn:uuid:p" "$("$assign" list | jq -r '.[] | .action + " " + .chain')"
+"$assign" wait "$id" >/dev/null
+"$assign" accept "$id" >/dev/null
+check "only the step is completed" "clearhead update action urn:uuid:s2 --state in-progress/clearhead complete action urn:uuid:s2" "$(paste -sd / "$LOG")"
+rm -rf "$tmp/clone"
+id=$("$assign" start urn:uuid:s4 core)
+check "assigned by itself it is no step" null "$("$assign" list | jq -r '.[].chain')"
+"$assign" drop "$id"
+sed -i "s/steps.json/actions.json/" "$tmp/bin/clearhead"
+
+new_repo "an action that waits for another isn't started"
+echo '{"results": {"bindings": [{"name": {"value": "decide"}}, {"name": {"value": "publish"}}]}}' >"$tmp/waits"
+check refused "that waits for: decide, publish" "$("$assign" start urn:uuid:1 . 2>&1)"
+check "nothing left over" "" "$(ls "$ASSIGN_STATE" 2>/dev/null)$(git worktree list | tail -n +2)$(cat "$LOG")"
+echo broken >"$tmp/waits"
+check "when that can't be told, it isn't started either" "can't tell what that waits for" "$("$assign" start urn:uuid:1 . 2>&1 | tail -n 1)"
+rm "$tmp/waits"
 
 new_repo "the agent can't start"
 echo false >"$AGENT_DO"
