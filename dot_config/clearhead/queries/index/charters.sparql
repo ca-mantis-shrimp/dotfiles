@@ -1,0 +1,40 @@
+# =============================================================================
+# Query: Charters (index view, for the quickfix list)
+# =============================================================================
+# Purpose: survey the charters holding open work: Active first, then Blocked,
+# then New, each with its open count (subcharters count on their own rows).
+# A charter with nothing open shows only while Active: it may be ready to close.
+# An Active root charter (one with no parent) is a workspace's inbox, not work in
+# play, so it reads "Inbox" and comes last.
+#   :Clearhead query index charters   (<CR> opens the charter's document)
+# Usage: clearhead query index charters
+# Returns the index contract: id, name, status, source_file, source_line.
+# =============================================================================
+
+PREFIX app: <https://clearhead.dev/vocab/app/v1#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?id ?name ?status ?source_file ?source_line WHERE {
+    {
+        SELECT ?id ?raw_state ?alias ?source_file (COUNT(DISTINCT ?action) AS ?open) WHERE {
+            ?id a app:Charter ;
+                app:state ?raw_state ;
+                app:alias ?alias ;
+                app:file ?source_file .
+            FILTER(?raw_state NOT IN (app:Closed, app:Cancelled))
+            OPTIONAL {
+                ?action app:partOf+ ?id ; a app:Action ; app:state ?as .
+                FILTER(?as NOT IN (app:Completed, app:Cancelled))
+                FILTER NOT EXISTS { ?action app:partOf+ ?sub . ?sub a app:Charter ; app:partOf+ ?id }
+            }
+        }
+        GROUP BY ?id ?raw_state ?alias ?source_file
+    }
+    FILTER(?open > 0 || ?raw_state = app:Active)
+    BIND(CONCAT(?alias, " (", STR(?open), " open)") AS ?name)
+    BIND(EXISTS { ?id app:partOf ?parent } AS ?has_parent)
+    BIND(IF(!?has_parent && ?raw_state = app:Active, "Inbox", STRAFTER(STR(?raw_state), "#")) AS ?status)
+    BIND(1 AS ?source_line)
+    BIND(IF(?status = "Active", 0, IF(?status = "Blocked", 1, IF(?status = "Inbox", 3, 2))) AS ?rank)
+}
+ORDER BY ?rank DESC(?open) ?name

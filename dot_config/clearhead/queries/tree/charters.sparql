@@ -1,0 +1,44 @@
+# =============================================================================
+# Query: Charters (tree view)
+# =============================================================================
+# Purpose: see how the charters are structured: every live charter under its
+# parent, one tree per workspace, each with its own open count. Active come
+# first, then Blocked, then New. A Closed or Cancelled charter shows only when a
+# live charter sits beneath it. A root is its workspace's inbox, so an Active
+# root reads "Inbox".
+#   :Clearhead query tree charters   (<Space> folds, <CR> opens the document)
+# Usage: clearhead query tree charters
+# Returns the tree contract: id, parent (roots omit it), name, kind, status,
+# source_file, source_line.
+# =============================================================================
+
+PREFIX app: <https://clearhead.dev/vocab/app/v1#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+
+SELECT ?id ?parent ?name ?kind ?status ?source_file ?source_line WHERE {
+    {
+        SELECT ?id ?raw_state ?alias ?source_file (COUNT(DISTINCT ?action) AS ?open) WHERE {
+            ?id a app:Charter ;
+                app:state ?raw_state ;
+                app:alias ?alias ;
+                app:file ?source_file .
+            OPTIONAL {
+                ?action app:partOf+ ?id ; a app:Action ; app:state ?as .
+                FILTER(?as NOT IN (app:Completed, app:Cancelled))
+                FILTER NOT EXISTS { ?action app:partOf+ ?sub . ?sub a app:Charter ; app:partOf+ ?id }
+            }
+        }
+        GROUP BY ?id ?raw_state ?alias ?source_file
+    }
+    FILTER(?raw_state NOT IN (app:Closed, app:Cancelled) || EXISTS {
+        ?below app:partOf+ ?id ; a app:Charter ; app:state ?bs .
+        FILTER(?bs NOT IN (app:Closed, app:Cancelled))
+    })
+    OPTIONAL { ?id app:partOf ?parent . ?parent a app:Charter }
+    BIND("charter" AS ?kind)
+    BIND(IF(?open > 0, CONCAT(?alias, " (", STR(?open), " open)"), ?alias) AS ?name)
+    BIND(IF(!BOUND(?parent) && ?raw_state = app:Active, "Inbox", STRAFTER(STR(?raw_state), "#")) AS ?status)
+    BIND(1 AS ?source_line)
+    BIND(IF(?status = "Active", 0, IF(?status = "Blocked", 1, 2)) AS ?rank)
+}
+ORDER BY ?rank DESC(?open) ?name
